@@ -11,7 +11,7 @@ tessera-core.workspace = true
 thiserror.workspace = true
 percent-encoding = "2"
 roxmltree = "0.21"
-scraper = { version = "0.24", default-features = false }
+scraper = { version = "0.29", default-features = false }
 serde_json.workspace = true
 url = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
