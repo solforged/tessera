@@ -356,6 +356,9 @@ in Piazzolla, and its creators and position in `--faint`
 note in the gutter, and the notes are its children. The position is the reader's
 chapter when the row was written and never changes later.
 
+The heading counts each source once. Notes and cards without a source count
+separately as entries.
+
 Choosing Reading in Add to today adds an Under row of sources, each with its
 cover, short title and a `--faint` reason:
 

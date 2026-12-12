@@ -7,8 +7,8 @@ follow [design](../design.md).
 ## Opening
 
 Open research desk is in Commands and the sidebar's Questions menu. Open in desk
-in a question's menu selects that question. A saved desk opens with the other
-saved views.
+in a question's menu selects that question, even if it already has an answer.
+A saved desk opens with the other saved views.
 
 Open beside opens in place when the window cannot fit two panes. Explicit beside
 menu entries disable with `Needs a wider window`.

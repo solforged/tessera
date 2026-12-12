@@ -24,7 +24,7 @@ import { setLinkedCitation } from '../library/highlights';
 import { createTemplateCache, typeKeys } from '../fields/templates';
 import { TemplateEditor } from '../fields/TemplateEditor';
 import { citedSigla } from '../library/sigla';
-import { sourceReadingOrder } from '../library/source-order';
+import { byReadingPosition, inSourceOrder, sourceCitation, sourceReadingOrder } from '../library/source-order';
 import { isCatalogueField } from '../library/details';
 import { fieldHide } from '../core/hide';
 import { hasValueEditor } from '../fields/value-options';
@@ -100,11 +100,13 @@ import { linkBlockTitles } from './link-titles';
 import { createCitedSources, createPageCitations } from './source-reads';
 import { HeldReadings } from './HeldReadings';
 import { ReadRegister } from './ReadRegister';
+import { earlierKey, hiddenAnswerKey } from './assessments';
 import {
   isReadingSubject,
   localPositionCount,
   outlineRegister,
   positionRows,
+  readingAnswerRows,
   readingDisagreementRows,
   readingRegister,
   readingSlipRows,
@@ -171,6 +173,24 @@ function Pane(props: OutlinePaneProps) {
   const journalPeriod = untrack(() => props.journalPeriod);
   const reading = () => props.projection === 'read' && !zoom();
   const [readDisclosures, setReadDisclosures] = createSignal(new Set(initial.readDisclosures ?? []));
+  // Unfolding Earlier to reach a new draft is a means, not a choice: once another answer is accepted it folds again.
+  // `undefined` until the question record loads, so its first arrival is not a change; the memo drops equal values.
+  const rootAccepted = createMemo(() => {
+    const question = doc.root()?.question;
+    return question ? (question.state.accepted ?? null) : undefined;
+  });
+  createEffect(
+    on(rootAccepted, (accepted, before) => {
+      if (accepted === undefined || before === undefined) return;
+      setReadDisclosures(previous => {
+        const key = earlierKey(props.pageId);
+        if (!previous.has(key)) return previous;
+        const next = new Set(previous);
+        next.delete(key);
+        return next;
+      });
+    }),
+  );
   const readingSubject = createMemo(() => isReadingSubject(doc));
   // The few perspectives are found through the document's capability index, never by scanning every row.
   const readingSubjects = createMemo(() => {
@@ -746,7 +766,7 @@ function Pane(props: OutlinePaneProps) {
           definitionsById(),
         );
         if (name && isCatalogueField(name)) return showFields;
-        const citation = block?.citations.find(value => value.source_id === props.pageId);
+        const citation = sourceCitation(block, props.pageId);
         return !citation || !colors.length || colors.includes(citation.color ?? 'none');
       });
       // Authored non-catalogue fields keep their normal outline position; only source-owned groups reorder.
@@ -1028,13 +1048,16 @@ function Pane(props: OutlinePaneProps) {
     const inline = inlineFields(),
       visible = unfoldedIds();
     // A source page groups its rows outside outline order; every other list is already a subset in outline order.
-    return fieldBedRows(
+    const source = !!doc.root()?.source && !zoom();
+    const rows = fieldBedRows(
       doc,
       inline.size ? visible.filter(id => !inline.has(id)) : visible,
       fieldEntryMap(),
       zoom() ?? props.pageId,
-      !doc.root()?.source || !!zoom(),
+      !source,
     );
+    // Beds order each group's own rows; the groups themselves keep the one source order the chapters and filters use.
+    return source ? inSourceOrder(doc, rows, visible) : rows;
   });
   const ids = createMemo(
     () => {
@@ -1046,6 +1069,7 @@ function Pane(props: OutlinePaneProps) {
           ...(view.sectionId ? [view.sectionId] : []),
           ...view.slips.flatMap(slip => readingSlipRows(doc, slip, readDisclosures())),
           ...view.disagreements.flatMap(group => readingDisagreementRows(doc, group, readDisclosures())),
+          ...readingAnswerRows(doc, readDisclosures()),
           ...view.remaining,
         ].filter(id => !continuations.has(id));
       }
@@ -1145,7 +1169,7 @@ function Pane(props: OutlinePaneProps) {
           row.block.page.id !== props.pageId &&
           (!sourceColors().length || sourceColors().includes(row.color ?? 'none')),
       )
-      .sort((a, b) => a.citation.ordinal - b.citation.ordinal || a.citation.start.offset - b.citation.start.offset),
+      .sort((a, b) => byReadingPosition(a.citation, b.citation)),
   );
   const sourceDetails = createMemo(() => {
     const fields = new Map<string, string>();
@@ -1167,7 +1191,7 @@ function Pane(props: OutlinePaneProps) {
       const block = doc.block(id);
       if (!block || (block.archived && !showArchived())) continue;
       const name = sourceFieldName(block.text, definitionsById());
-      const citation = name ? undefined : block.citations.find(value => value.source_id === props.pageId);
+      const citation = name ? undefined : sourceCitation(block, props.pageId);
       if (name && isCatalogueField(name)) fields.set(id, name);
       else if (citation) {
         const title = citation.chapter_title ?? null;
@@ -1328,6 +1352,10 @@ function Pane(props: OutlinePaneProps) {
         setReadDisclosures(
           previous => new Set([...previous, `${slip.id}:${slip.passages.includes(id) ? 'prose' : 'facts'}`]),
         );
+    }
+    if (reading()) {
+      const folded = hiddenAnswerKey(doc, id);
+      if (folded) setReadDisclosures(previous => new Set([...previous, folded]));
     }
     // A holder-scoped answer may not belong to the Read projection. Reveal its actual editor, never an unrelated survivor.
     if (

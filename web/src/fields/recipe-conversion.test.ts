@@ -83,6 +83,7 @@ test('syntax conversion and creation use real atomic changes with exact undo and
       throw new Error('Recipe atom creation failed', { cause: error });
     });
     expect((await api.block(created.pageId)).kind).toBe('journal');
+    expect(created.note).toEqual({ id: created.caretId!, title: 'la dispensa', pageId: created.pageId, page: false });
     expect((await api.sourceCards(created.caretId!)).map(card => [card.front, card.back]).sort()).toEqual(
       [
         ['la dispensa', 'the pantry'],

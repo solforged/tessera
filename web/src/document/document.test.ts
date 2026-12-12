@@ -5819,6 +5819,47 @@ describe('source and citation document commands', () => {
     expect((await api.library({ text: doc.root()!.text })).rows[0]?.highlights).toBe(3);
   });
 
+  test('a note written under a highlight, and its undo, refresh the library counts but later words do not', async () => {
+    const instance = await client();
+    const { id, doc, citation } = await sourcePage(instance);
+    const quote = success(doc.edit({ kind: 'highlight', parentId: id, text: 'Quote', citation })).created[0]!;
+    await doc.flush();
+    await eventually(() => instance.changeSequence() > 0, 'Highlight change was not observed');
+    const library = () => instance.changed('library');
+    const settled = async (seq: number) =>
+      eventually(() => instance.changeSequence() >= seq, 'Change was not observed');
+
+    let before = library();
+    const note = success(doc.edit({ kind: 'insert', parentId: quote, after: null, text: '' })).created[0]!;
+    await doc.flush();
+    await settled(await api.changeHead());
+    // A blank note leaves the highlight unprocessed.
+    expect(library()).toBe(before);
+
+    success(doc.edit({ kind: 'text', id: note, text: 'First words' }));
+    await doc.flush();
+    await eventually(() => library() > before, 'A written note did not refresh the library counts');
+    expect((await api.highlights({ source_id: id, unprocessed: true, limit: 0 })).total).toBe(0);
+
+    before = library();
+    success(doc.edit({ kind: 'text', id: note, text: 'First words, then more' }));
+    await doc.flush();
+    await settled(await api.changeHead());
+    expect(library()).toBe(before);
+
+    success(doc.edit({ kind: 'text', id: note, text: '' }));
+    await doc.flush();
+    await eventually(() => library() > before, 'Clearing the note did not refresh the library counts');
+    before = library();
+    success(doc.edit({ kind: 'text', id: note, text: 'Again' }));
+    await doc.flush();
+    await eventually(() => library() > before, 'Rewriting the note did not refresh the library counts');
+    before = library();
+    doc.undo();
+    await doc.flush();
+    await eventually(() => library() > before, 'Undoing the note did not refresh the library counts');
+  });
+
   test('source creation, removal and state changes invert, reconcile and reach remote documents', async () => {
     const instance = await client();
     const { id, doc } = await page(instance);

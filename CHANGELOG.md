@@ -318,6 +318,21 @@ back.
 
 ### Fixed
 
+- Kept your place within long paragraphs when you reopen a book or switch
+  layouts. Find in source now takes you to the matching words. Turning the
+  last page of a chapter no longer repeats a column.
+- Put highlights in reading order under their own chapters. Back from the
+  reader returns to the same quote and filters. Adding a note updates the
+  unprocessed count.
+- Kept the author's name visible when an answer cites another source.
+  Read shows the current answer once, with earlier answers folded below it.
+  Open in desk includes the question you chose even after you answer it.
+- Stopped block review headings from giving away answers. On questions,
+  Clear revisit removes the reminder without changing the question's state.
+- Library search now finds translators and editors. Today's Reading count
+  distinguishes books from standalone notes and cards.
+- Fixed Open note after adding a word to a table with a card recipe. It now
+  opens the word instead of the journal day.
 - Made typing and indenting faster in long notes, including when zoomed in.
   Find shows the match with nearby rows instead of drawing the whole note.
 - Fixed section jumps that landed several screens above the heading. Long

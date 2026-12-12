@@ -392,8 +392,8 @@ export function LibraryPane(props: LibraryPaneProps) {
   let tabChosen = false;
   // List or Shelf is a device preference per workshop, like the last tab.
   const [layout, setLayout] = createSignal<'list' | 'shelf'>(preferences.layout);
-  const coverLayout = isPhone;
   const [searchOpen, setSearchOpen] = createSignal(false);
+  const coverLayout = isPhone;
   const finishedDate = createMemo(
     () =>
       new Intl.DateTimeFormat('en-CA', {
@@ -616,6 +616,7 @@ export function LibraryPane(props: LibraryPaneProps) {
     scroll: () => scroll,
     disposed: () => disposed,
     update: patch => update(patch),
+    remember,
     openSource,
     setCommandError,
     openMenu: (anchor, label, items) => setPopup({ kind: 'menu', anchor, label, items }),
@@ -701,6 +702,12 @@ export function LibraryPane(props: LibraryPaneProps) {
     props.onViewChange({ ...next });
     present(next, patch.scroll);
   };
+  /** Reports state that lists nothing differently, as a scroll does, so Back returns to it. */
+  function remember(patch: Partial<LibraryViewState>) {
+    const next = { ...untrack(target), ...patch };
+    setTarget(next);
+    props.onViewChange({ ...next });
+  }
   /** Shows `next` now when its rows are on screen already or cached; otherwise its load commits it. */
   function present(next: LibraryViewState, scrollTo: number | undefined) {
     const key = keyOf(next);
@@ -1362,6 +1369,23 @@ export function LibraryPane(props: LibraryPaneProps) {
                 <div class="library-register">Sources and highlights</div>
                 <h1>Library</h1>
               </div>
+              {/* The phone hides the source controls until Search reveals them, so the trigger sits only where that field renders. */}
+              <Show when={coverLayout() && tab() !== 'highlights' && !collectionsIndex()}>
+                <NavEnd>
+                  <NavButton
+                    icon="search"
+                    label="Search library"
+                    aria-expanded={searchOpen() || !!text()}
+                    onClick={() => {
+                      setSearchOpen(value => !value);
+                      if (searchOpen())
+                        queueMicrotask(() =>
+                          scroll.closest('.library-pane')?.querySelector<HTMLInputElement>('.library-search')?.focus(),
+                        );
+                    }}
+                  />
+                </NavEnd>
+              </Show>
               <Show when={coverLayout() && tab() !== 'highlights'}>
                 <NavEnd>
                   <NavButton
@@ -1397,22 +1421,6 @@ export function LibraryPane(props: LibraryPaneProps) {
                   />
                 </NavEnd>
               </Show>
-              <Show when={coverLayout() && tab() === 'highlights'}>
-                <NavEnd>
-                  <NavButton
-                    icon="search"
-                    label="Search highlights"
-                    aria-expanded={searchOpen() || !!text()}
-                    onClick={() => {
-                      setSearchOpen(value => !value);
-                      if (searchOpen())
-                        queueMicrotask(() =>
-                          scroll.closest('.library-pane')?.querySelector<HTMLInputElement>('.library-search')?.focus(),
-                        );
-                    }}
-                  />
-                </NavEnd>
-              </Show>
               <Show
                 when={
                   !coverLayout() &&
@@ -1431,20 +1439,6 @@ export function LibraryPane(props: LibraryPaneProps) {
                 >
                   {selectMode() ? 'Done' : 'Select'}
                 </Button>
-              </Show>
-              <Show when={!coverLayout() && (collectionsIndex() || tab() === 'highlights')}>
-                <Button
-                  icon="search"
-                  label="Search library"
-                  aria-expanded={searchOpen() || !!text()}
-                  onClick={() => {
-                    setSearchOpen(value => !value);
-                    if (searchOpen())
-                      queueMicrotask(() =>
-                        scroll.closest('.library-pane')?.querySelector<HTMLInputElement>('.library-search')?.focus(),
-                      );
-                  }}
-                />
               </Show>
               <Show when={!coverLayout()}>
                 <Button

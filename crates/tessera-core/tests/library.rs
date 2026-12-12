@@ -279,6 +279,127 @@ fn explicit_unprocessed_wins_over_a_note() {
 }
 
 #[test]
+fn a_note_changing_whether_a_highlight_is_processed_names_the_library() {
+    use tessera_core::Topic::Library;
+    let (_dir, mut n, citation) = highlighted_source();
+    let quote = citation.block_id.clone();
+    let named = |receipt: &tessera_core::Committed| {
+        receipt
+            .topics
+            .as_ref()
+            .expect("a native commit names topics")
+            .contains(&Library)
+    };
+    let revision = |n: &Workshop, id: &str| n.block(id).unwrap().revision;
+    let write = |n: &mut Workshop, id: &str, text: &str| {
+        let base_revision = revision(n, id);
+        apply(
+            n,
+            vec![Operation::EditText {
+                id: id.into(),
+                base_revision,
+                text: text.into(),
+            }],
+        )
+    };
+    let unprocessed = |n: &Workshop| {
+        n.highlights(&HighlightQuery {
+            unprocessed: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .total
+    };
+    let fresh = |n: &mut Workshop, parent: &str, text: &str| {
+        let id = id();
+        let receipt = apply(
+            n,
+            vec![Operation::Insert {
+                id: id.clone(),
+                parent_id: parent.into(),
+                after: None,
+                text: text.into(),
+                heading: None,
+            }],
+        );
+        (id, receipt)
+    };
+
+    // Enter under a highlight, and typing elsewhere, leave the counts alone.
+    let (blank, receipt) = fresh(&mut n, &quote, "");
+    assert!(!named(&receipt));
+    let page = n.block(&quote).unwrap().page_id;
+    let (ordinary, receipt) = fresh(&mut n, &page, "");
+    assert!(!named(&receipt));
+    assert!(!named(&write(&mut n, &ordinary, "plain words")));
+    assert!(!named(&write(&mut n, &ordinary, "plain words, more")));
+    assert!(!named(&write(&mut n, &ordinary, "")));
+    assert_eq!(unprocessed(&n), 1);
+
+    // The first words process it; later words do not change that.
+    assert!(named(&write(&mut n, &blank, "First words")));
+    assert_eq!(unprocessed(&n), 0);
+    assert!(!named(&write(&mut n, &blank, "First words and more")));
+    assert!(named(&write(&mut n, &blank, "  \n\t")));
+    assert_eq!(unprocessed(&n), 1);
+    assert!(named(&write(&mut n, &blank, "Again")));
+
+    // Deleting and restoring the note, archiving it, and moving it away and back.
+    let base_revision = revision(&n, &blank);
+    let removed = apply(
+        &mut n,
+        vec![Operation::Delete {
+            id: blank.clone(),
+            base_revision,
+        }],
+    );
+    assert!(named(&removed));
+    assert_eq!(unprocessed(&n), 1);
+    let restored = apply(
+        &mut n,
+        vec![Operation::Restore {
+            id: blank.clone(),
+            deletion_id: removed.deletions[0].clone(),
+            revision: removed
+                .revisions
+                .iter()
+                .find(|r| r.id == blank)
+                .unwrap()
+                .revision,
+        }],
+    );
+    assert!(named(&restored));
+    assert_eq!(unprocessed(&n), 0);
+    let moved = |n: &mut Workshop, parent: &str| {
+        let base_revision = revision(n, &blank);
+        apply(
+            n,
+            vec![Operation::Move {
+                id: blank.clone(),
+                base_revision,
+                parent_id: parent.into(),
+                after: None,
+            }],
+        )
+    };
+    assert!(named(&moved(&mut n, &page)));
+    assert_eq!(unprocessed(&n), 1);
+    assert!(named(&moved(&mut n, &quote)));
+    assert_eq!(unprocessed(&n), 0);
+    let base_revision = revision(&n, &blank);
+    let archived = apply(
+        &mut n,
+        vec![Operation::SetArchived {
+            id: blank.clone(),
+            base_revision,
+            archived: true,
+        }],
+    );
+    assert!(named(&archived));
+    assert_eq!(unprocessed(&n), 1);
+}
+
+#[test]
 fn null_triage_falls_back_to_derived_processing() {
     let (_dir, mut n, citation) = highlighted_source();
     set_triage(&mut n, &citation, Some("processed"));
@@ -3117,6 +3238,51 @@ fn library_facet_filters_or_within_and_across_fields_before_limit() {
         assert_eq!(result.counts, all.counts);
         assert_eq!(result.facets, all.facets);
     }
+}
+
+#[test]
+fn library_text_search_finds_credited_translators_like_the_people_filter() {
+    let (_dir, n, ids) = facet_library();
+    let all = n.library(&LibraryQuery::default()).unwrap();
+    let translator = facet_person_id(&all, "Tom beta");
+    let by_person = n
+        .library(&LibraryQuery {
+            people: vec![translator],
+            ..Default::default()
+        })
+        .unwrap();
+    for term in ["Tom beta", "TOM", "beta"] {
+        let by_text = n
+            .library(&LibraryQuery {
+                text: Some(term.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_text.total, 1, "term {term}");
+        assert_eq!(by_text.rows[0].page.id, ids[0]);
+        assert_eq!(by_text.rows[0].page.id, by_person.rows[0].page.id);
+        // The byline still credits only the creators, not the translator.
+        assert_eq!(by_text.rows[0].creators, ["Zoe Zulu", "Amy Alpha"]);
+        assert_eq!(by_text.counts, all.counts);
+        assert_eq!(
+            by_text
+                .facets
+                .people
+                .iter()
+                .map(|facet| facet.name.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["Amy Alpha", "Eve Editor", "Tom beta", "Zoe Zulu"])
+        );
+    }
+    // A translator search still intersects with the other filters.
+    let narrowed = n
+        .library(&LibraryQuery {
+            text: Some("Tom beta".into()),
+            publishers: vec!["Alpha".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(narrowed.total, 0);
 }
 
 #[test]

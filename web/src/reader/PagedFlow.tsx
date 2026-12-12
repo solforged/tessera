@@ -3,7 +3,7 @@ import type { Accessor, Setter } from 'solid-js';
 import type { HighlightSection } from '../library/highlights';
 import { Button } from '../ui/Button';
 import { contentsTitle } from './openings';
-import { pageChunk } from './paged';
+import { boxColumn, columnAt, pageChunk, pageOfColumn, pagesEnd, pagesFor } from './paged';
 import type { PageChunk } from './paged';
 import { ReaderPassageContent, ReaderTitlePage, SectionLabel } from './ScrolledPassages';
 import type { ReaderPassageView } from './ScrolledPassages';
@@ -99,6 +99,8 @@ export function createPagedReader(options: PagedReaderOptions) {
 
   const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   const pageStride = () => pageFrame().width + PAGE_GAP;
+  /** Where a column starts after the one before it: its width and the gap. */
+  const columnStride = () => pageStride() / pageFrame().columns;
   const motionEase = () =>
     getComputedStyle(document.documentElement).getPropertyValue('--motion-ease').trim() || 'ease-out';
 
@@ -159,10 +161,25 @@ export function createPagedReader(options: PagedReaderOptions) {
     if (frame) frame.scrollLeft = index * pageStride();
   }
 
+  /** The last column anything is drawn in, found from the last box with a size rather than from how far the layout reaches, which can end in a column the text never fills. */
+  function lastColumn() {
+    if (!flow) return 0;
+    const origin = flow.getBoundingClientRect().left,
+      stride = columnStride();
+    for (let box = flow.lastElementChild; box; box = box.previousElementSibling) {
+      const column = boxColumn(box.getClientRects(), origin, stride);
+      if (column >= 0) return column;
+    }
+    return 0;
+  }
+
   function countPages() {
     if (!frame?.isConnected) return;
-    const count = Math.max(1, Math.round((frame.scrollWidth + PAGE_GAP) / pageStride()));
+    const count = pagesFor(lastColumn(), pageFrame().columns);
     setPageCount(count);
+    // The layout ends at the last column drawn. When that is the first of its page, the page's second column is empty
+    // and the frame could not scroll to the page's offset: it would stop a column short, over the one before.
+    frame.style.setProperty('--reader-page-end', `${pagesEnd(count, pageStride(), pageFrame().width)}px`);
     applyPage(Math.min(pageIndex(), count - 1));
   }
 
@@ -208,7 +225,7 @@ export function createPagedReader(options: PagedReaderOptions) {
 
   function pageOf(anchor: PageAnchor) {
     const row = frame?.querySelector<HTMLElement>(`[data-ordinal="${anchor.ordinal}"]`);
-    if (!frame || !row) return 0;
+    if (!flow || !row) return 0;
     let rect = row.getClientRects()[0];
     if (anchor.offset)
       for (const { node, start } of passageText(row)) {
@@ -218,9 +235,7 @@ export function createPagedReader(options: PagedReaderOptions) {
         }
       }
     if (!rect) return 0;
-    const { columns } = pageFrame(),
-      x = rect.left - frame.getBoundingClientRect().left + frame.scrollLeft;
-    return Math.max(0, Math.floor(Math.floor((x + 8) / (pageStride() / columns)) / columns));
+    return pageOfColumn(columnAt(rect.left - flow.getBoundingClientRect().left, columnStride()), pageFrame().columns);
   }
 
   async function showPassage(anchor: PageAnchor, stale: () => boolean, edge?: 'last') {

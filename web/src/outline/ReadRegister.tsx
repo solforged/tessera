@@ -7,7 +7,7 @@ import { BlockText } from './BlockText';
 import type { ReadingRegister as Register } from './read-register';
 import type { ReadingField } from './read-register';
 import { isReadingSubject, readingCounts } from './read-register';
-import { assessmentStatus, earlierKey, verdictAssessments } from './assessments';
+import { answerRows, assessmentStatus, earlierKey, verdictAssessments } from './assessments';
 
 export function ReadRegister(props: {
   register: Register;
@@ -36,6 +36,18 @@ export function ReadRegister(props: {
    * the rest folded away. A new assessment therefore appears where the caret can reach it.
    */
   function ReadingVerdict(verdict: { questionId: string; named: boolean }) {
+    const root = verdict.questionId === props.doc.pageId;
+    const rows = (block: BlockState) =>
+      root
+        ? answerRows(props.doc, block.id).map(id => (
+            <div
+              class="reading-outline-row"
+              style={{ '--read-depth': props.doc.outline.depth(id) - props.doc.outline.depth(block.id) }}
+            >
+              {props.row(id)}
+            </div>
+          ))
+        : props.row(block.id);
     const assessments = createMemo(() => verdictAssessments(props.doc, verdict.questionId));
     const shown = () => assessments().shown;
     const earlier = () => assessments().earlier;
@@ -62,7 +74,7 @@ export function ReadRegister(props: {
                   </span>
                 </Show>
               </p>
-              <div class="reading-verdict-text">{props.row(block().id)}</div>
+              <div class="reading-verdict-text">{rows(block())}</div>
             </>
           )}
         </Show>
@@ -78,7 +90,11 @@ export function ReadRegister(props: {
           <Button
             disabled={parked()}
             title={parked() ? 'Resume the question before writing an assessment.' : undefined}
-            onClick={() => props.onWriteAssessment(verdict.questionId)}
+            onClick={() => {
+              // A new draft sorts beside a current answer, among the earlier ones; unfold them so it can take the caret.
+              if (shown()?.assessment?.accepted && !props.disclosures.has(key())) props.onDisclosure(key());
+              props.onWriteAssessment(verdict.questionId);
+            }}
           >
             Write assessment
           </Button>
@@ -89,7 +105,7 @@ export function ReadRegister(props: {
               {block => (
                 <div>
                   <p class="reading-verdict-label">{label(block)}</p>
-                  <div class="reading-verdict-text">{props.row(block.id)}</div>
+                  <div class="reading-verdict-text">{rows(block)}</div>
                 </div>
               )}
             </For>
@@ -248,6 +264,11 @@ export function ReadRegister(props: {
               </div>
             )}
           </For>
+        </section>
+      </Show>
+      <Show when={props.doc.root()?.question && verdictAssessments(props.doc, props.doc.pageId).shown}>
+        <section class="reading-root-answer" aria-label="Your answer">
+          <ReadingVerdict questionId={props.doc.pageId} named={false} />
         </section>
       </Show>
       <For each={props.register.remaining}>

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{BlockChange, TABLES, Topic, classify};
+use super::{BlockChange, TABLES, Topic, classify, has_words};
 use crate::{Batch, Operation, Result};
 
 type BlockSnapshot = (Option<String>, String, String, String, i64, Option<String>);
@@ -305,6 +305,8 @@ impl Watch {
         for root_id in after.root_ids.symmetric_difference(&self.before.root_ids) {
             if !self.touched.contains(root_id) {
                 blocks.push(BlockChange {
+                    previous_parent: None,
+                    words: None,
                     id: root_id.clone(),
                     root: Some(true),
                     page_id: Some(root_id.clone()),
@@ -318,8 +320,11 @@ impl Watch {
         }
         for id in &self.touched {
             match (self.before.blocks.get(id), after.blocks.get(id)) {
-                (None, Some((parent, page, _, _, _, deletion))) => {
+                (None, Some(row)) => {
+                    let (parent, page, _, _, _, deletion) = row;
                     blocks.push(BlockChange {
+                        previous_parent: None,
+                        words: Some((false, has_words(&row.3))),
                         id: id.clone(),
                         root: Some(parent.is_none()),
                         page_id: Some(page.clone()),
@@ -330,8 +335,11 @@ impl Watch {
                         moved: true,
                     });
                 }
-                (Some((parent, page, _, _, _, _)), None) => {
+                (Some(row), None) => {
+                    let (parent, page, ..) = row;
                     blocks.push(BlockChange {
+                        previous_parent: parent.clone(),
+                        words: Some((has_words(&row.3), false)),
                         id: id.clone(),
                         root: Some(parent.is_none()),
                         page_id: Some(page.clone()),
@@ -344,10 +352,13 @@ impl Watch {
                 }
                 (Some(old), Some(new)) if old != new => {
                     let deleted = old.5 != new.5;
-                    if deleted {
+                    // Only a delete records a deletion event; a restore leaves it.
+                    if deleted && new.5.is_some() {
                         add_table(&mut topics, "deletion_events");
                     }
                     blocks.push(BlockChange {
+                        previous_parent: if old.0 != new.0 { old.0.clone() } else { None },
+                        words: Some((has_words(&old.3), has_words(&new.3))),
                         id: id.clone(),
                         root: Some(new.0.is_none()),
                         page_id: Some(new.1.clone()),

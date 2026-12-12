@@ -48,8 +48,9 @@ Each item opens its ordinary outline inside Review; inline questions open
 zoomed. Sources, links and backlinks remain available. Revisited shows the
 proposed next date before confirmation, with the shared revisit picker to change
 or clear it. Later moves the date without an event. Resolve clears the date and
-resolves a note, or allows a question to resolve without accepting an
-assessment. Keep recurrent marks a question recurrent and records a revisit.
+resolves a note. On a question, Clear revisit removes the date without changing
+the question's state. Keep recurrent marks a question recurrent and records a
+revisit.
 
 After an action the next item opens. Undo revisit restores the prior date and
 state and removes the event from effective history. The control then offers Redo
@@ -382,8 +383,9 @@ tested area and its answer, or `Mask A` when it has none. A recipe card reads
 `RECIPE` with its `#Vocab · Recognition` provenance under the text.
 
 The popup's Review, Shift-click on the count and the block menu's Review cards
-start a review of that block's active cards, due or not, titled by the block's
-subject. ⌘-click on Review opens it beside (Ctrl-click off Mac). An open review
+start a review of that block's active cards, due or not. The heading reads
+Block review so it cannot give away an answer. The summary names the block.
+⌘-click on Review opens it beside (Ctrl-click off Mac). An open review
 shows the same End review prompt as switching decks before the block review
 starts; asking again for the block already under review returns to it. Review is
 disabled when every card is paused.

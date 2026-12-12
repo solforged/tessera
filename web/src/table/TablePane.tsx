@@ -29,7 +29,7 @@ import { requiredReason } from '../fields/required';
 import { RequiredGaps } from '../fields/RequiredGaps';
 import { noteKindIcon } from '../notes/kinds';
 import { kindNoun } from '../create/kinds';
-import type { CreateOptions, CreateRequest } from '../create/request';
+import type { CreatedNote, CreateOptions, CreateRequest } from '../create/request';
 import { FilterPopup } from './FilterPopup';
 import { fieldEntryId } from '../core/field-entry';
 import {
@@ -37,6 +37,7 @@ import {
   chooseSort,
   copyQuery,
   filterLabel,
+  newRowPlacement,
   noteIndexQuery,
   noteTableQuery,
   queriesEqual,
@@ -140,7 +141,13 @@ function TableContent(props: TablePaneProps) {
     height?: number;
   } | null>(null);
   const [renaming, setRenaming] = createSignal<{ row: QueryRow; text: string } | null>(null);
-  const [rowNotice, setRowNotice] = createSignal<{ id: string; title: string }>();
+  const [rowNotice, setRowNotice] = createSignal<{
+    id: string;
+    title: string;
+    open: Extract<OpenTarget, { kind: 'page' }>;
+  }>();
+  /** What the slip reported making, until it opens it. */
+  let made: CreatedNote | undefined;
   const [rowUndo, setRowUndo] = createSignal(false);
   const [deletingRow, setDeletingRow] = createSignal(false);
   const [savingView, setSavingView] = createSignal(false);
@@ -944,10 +951,17 @@ function TableContent(props: TablePaneProps) {
       return;
     }
     pendingCaretInput.cancel();
-    const id = target.pageId;
+    // A recipe note is a row of its journal day, so the slip's page is not always the note.
+    const note = made && made.pageId === target.pageId && (made.page || made.id === target.caretId) ? made : undefined;
+    made = undefined;
+    const id = note?.id ?? target.pageId;
     await refreshCells();
     const row = result()?.rows.find(row => row.block.block.id === id);
-    setRowNotice({ id, title: props.workshop.lookup(id)()?.text ?? row?.block.block.text ?? 'Note' });
+    setRowNotice({
+      id,
+      title: note?.title ?? props.workshop.lookup(id)()?.text ?? row?.block.block.text ?? 'Note',
+      open: note && !note.page ? { kind: 'page', pageId: note.pageId, blockId: note.id } : { kind: 'page', pageId: id },
+    });
     if (row) {
       // Read-only attributes and phone cards have no inline field editor to receive focus.
       const field =
@@ -1743,6 +1757,7 @@ function TableContent(props: TablePaneProps) {
   const openNewRow = (anchor: HTMLElement) => {
     const kind = rowKind();
     if (!kind) return;
+    made = undefined;
     props.onCreate(
       {
         kind: kind.key === 'question' ? 'question' : `type:${kind.key}`,
@@ -1752,8 +1767,11 @@ function TableContent(props: TablePaneProps) {
       anchor,
       {
         defaultBeside: matchesCoarsePointer() && !!props.neighbour,
-        onCreated: pageId => {
-          history.push({ kind: 'created-row', pageId });
+        onCreated: note => {
+          made = note;
+          // Undo deletes a page this slip made, never the journal day that holds a recipe note.
+          if (!note.page) return;
+          history.push({ kind: 'created-row', pageId: note.id });
           undone.length = 0;
           setViewUndo(false);
           setRowUndo(false);
@@ -2157,14 +2175,16 @@ function TableContent(props: TablePaneProps) {
                   {note => (
                     <>
                       <span>
-                        · {note().title}
-                        {result()?.rows.some(row => row.block.block.id === note().id)
-                          ? ' is in this table.'
-                          : ' was filed under this tag but does not match the current view.'}
+                        · {plainText(note().title, id => props.workshop.lookup(id)) || 'Note'}
+                        {loading() || !result()
+                          ? ' was added.'
+                          : {
+                              shown: ' is in this table.',
+                              beyond: ' was added.',
+                              filtered: ' was filed under this tag but does not match the current view.',
+                            }[newRowPlacement(result()!.rows, result()!.total, note().id)]}
                       </span>
-                      <Button onClick={event => props.onOpen({ kind: 'page', pageId: note().id }, opensBeside(event))}>
-                        Open note
-                      </Button>
+                      <Button onClick={event => props.onOpen(note().open, opensBeside(event))}>Open note</Button>
                       <Button label="Dismiss row notice" onClick={() => setRowNotice(undefined)}>
                         ×
                       </Button>

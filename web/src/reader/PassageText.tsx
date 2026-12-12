@@ -5,6 +5,7 @@ import type { Citation, HighlightRow, Mark, Passage } from '../api/types';
 import { linkedCitation, setLinkedCitation } from '../library/highlights';
 import { Button } from '../ui/Button';
 import { citationRange, passageSegments } from './passages';
+import type { FoundRange } from './passages';
 
 export function PassageText(props: {
   passage: Passage;
@@ -12,6 +13,8 @@ export function PassageText(props: {
   notes: ReadonlyMap<string, HighlightRow>;
   ordinals: ReadonlyMap<string, number>;
   flashId: string | null;
+  /** The search match to flash, when it lies in this passage. */
+  found: FoundRange | null;
   /** A highlight just made, drawn under its words once. */
   inkId: string | null;
   onLocate(locator: string): void;
@@ -24,6 +27,7 @@ export function PassageText(props: {
       props.passage,
       props.citations.flatMap(citation => citationRange(props.passage, citation, props.ordinals) ?? []),
       props.flashId,
+      props.found,
     ),
   );
   const focusSegments = createMemo(() => {
@@ -93,6 +97,7 @@ export function PassageText(props: {
               class={`reader-highlight${segment.citations[0]!.color ? ` reader-highlight-${segment.citations[0]!.color}` : ''}`}
               classList={{
                 'reader-flash': segment.flash,
+                'reader-found': segment.found,
                 'reader-highlight-ink': segment.citations.some(citation => citation.id === props.inkId),
                 'reader-highlight-overlap': segment.citations.length > 1,
                 'reader-highlight-linked': segment.citations.some(citation => citation.id === linkedCitation()),
@@ -150,6 +155,8 @@ export function PassageText(props: {
               )}
             </For>
           </>
+        ) : segment.found ? (
+          <span class="reader-found">{marked(segment.text, segment.marks)}</span>
         ) : (
           marked(segment.text, segment.marks)
         )

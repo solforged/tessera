@@ -12,14 +12,20 @@
     height: var(--space-8);
     margin-top: var(--space-12);
   }
+  /* A segment is the frame its fill, tick and dots are placed in by their share of the chapter, so they follow the
+     segment however the gaps and minimum widths size it. Only the track clips; the tick and dots reach beyond it. */
   .book-map-chapter {
     position: relative;
     min-width: 1px;
+  }
+  .book-map-track {
+    position: absolute;
+    inset: 0;
     overflow: hidden;
     border-radius: 1px;
     background: var(--line);
   }
-  .book-map-chapter > i {
+  .book-map-track > i {
     position: absolute;
     inset: 0 auto 0 0;
     background: var(--accent);
@@ -28,6 +34,7 @@
     position: absolute;
     top: calc(-1 * var(--space-4));
     bottom: calc(-1 * var(--space-4));
+    z-index: 2;
     width: var(--space-2);
     margin-left: -1px;
     border-radius: 1px;
@@ -38,6 +45,7 @@
     top: calc(-1 * var(--space-8));
     width: var(--space-4);
     height: var(--space-4);
+    z-index: 1;
     margin-left: calc(-1 * var(--space-2));
     border-radius: 50%;
   }

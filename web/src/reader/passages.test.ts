@@ -1,6 +1,123 @@
 import { describe, expect, test } from 'bun:test';
 import type { Citation, Passage } from '../api/types';
-import { citationRange, passageSegments, selectedPassages } from './passages';
+import {
+  adoptPlace,
+  citationRange,
+  matchRanges,
+  openingPoint,
+  passageSegments,
+  recallPlace,
+  rememberPlace,
+  selectedPassages,
+  sendingPlace,
+} from './passages';
+
+function fakeStorage(fail = false) {
+  const values = new Map<string, string>();
+  return {
+    values,
+    getItem: (key: string) => {
+      if (fail) throw new Error('denied');
+      return values.get(key) ?? null;
+    },
+    setItem: (key: string, value: string) => {
+      if (fail) throw new Error('denied');
+      values.set(key, value);
+    },
+  };
+}
+const position = (ordinal: number, updated_at: number, snapshot_id = 's1') => ({
+  snapshot_id,
+  passage_ordinal: ordinal,
+  updated_at,
+});
+
+describe('reading place refinement', () => {
+  test('recalls the character only for the exact acknowledged position', () => {
+    const storage = fakeStorage();
+    rememberPlace('s1', { ordinal: 76, character: 985 }, position(76, 100), storage);
+    expect(recallPlace('s1', position(76, 100), storage)).toBe(985);
+    expect(recallPlace('s1', position(76, 101), storage)).toBeUndefined();
+    expect(recallPlace('s1', position(77, 100), storage)).toBeUndefined();
+    expect(recallPlace('s2', position(76, 100, 's2'), storage)).toBeUndefined();
+    expect(recallPlace('s1', null, storage)).toBeUndefined();
+  });
+  test('ignores a stale acknowledgement and an unmatched one', () => {
+    const storage = fakeStorage();
+    rememberPlace('s1', { ordinal: 80, character: 5 }, position(80, 200), storage);
+    rememberPlace('s1', { ordinal: 76, character: 985 }, position(76, 100), storage);
+    rememberPlace('s1', { ordinal: 76, character: 985 }, position(75, 300), storage);
+    expect(recallPlace('s1', position(80, 200), storage)).toBe(5);
+    rememberPlace('s1', { ordinal: 81 }, position(81, 300), storage);
+    expect(recallPlace('s1', position(80, 200), storage)).toBeUndefined();
+    expect(recallPlace('s1', position(81, 300), storage)).toBeUndefined();
+  });
+  test('survives unavailable or corrupt storage', () => {
+    expect(() => rememberPlace('s1', { ordinal: 1, character: 2 }, position(1, 1), fakeStorage(true))).not.toThrow();
+    expect(recallPlace('s1', position(1, 1), fakeStorage(true))).toBeUndefined();
+    const storage = fakeStorage();
+    storage.values.set('tessera.reader.place.s1', '{nope');
+    expect(recallPlace('s1', position(1, 1), storage)).toBeUndefined();
+    storage.values.set('tessera.reader.place.s1', JSON.stringify({ ordinal: 1, updatedAt: 1, character: -4 }));
+    expect(recallPlace('s1', position(1, 1), storage)).toBeUndefined();
+  });
+  test('adopts only the exact write that was cut off before its acknowledgement', () => {
+    const storage = fakeStorage();
+    // An ordinary stale acknowledged record is never revived by a pane.
+    rememberPlace('s1', { ordinal: 67, character: 1042 }, position(67, 50), storage);
+    adoptPlace('s1', { ordinal: 76, character: 985 }, position(76, 100), storage);
+    expect(recallPlace('s1', position(76, 100), storage)).toBeUndefined();
+    adoptPlace('s1', { ordinal: 67, character: 1042 }, position(67, 50), storage);
+    expect(recallPlace('s1', position(67, 50), storage)).toBe(1042);
+    // A reload cuts off the reply to a later write.
+    sendingPlace('s1', { ordinal: 76, character: 985 }, storage);
+    adoptPlace('s1', { ordinal: 76, character: 40 }, position(76, 100), storage);
+    adoptPlace('s1', { ordinal: 75, character: 985 }, position(75, 100), storage);
+    expect(recallPlace('s1', position(76, 100), storage)).toBeUndefined();
+    adoptPlace('s1', { ordinal: 76, character: 985 }, position(76, 100), storage);
+    expect(recallPlace('s1', position(76, 100), storage)).toBe(985);
+    expect(recallPlace('s1', position(76, 900), storage)).toBeUndefined();
+  });
+  test('a pending write is not shadowed by a late reply for another passage', () => {
+    const storage = fakeStorage();
+    sendingPlace('s1', { ordinal: 80, character: 7 }, storage);
+    rememberPlace('s1', { ordinal: 76, character: 985 }, position(76, 100), storage);
+    rememberPlace('s1', { ordinal: 80, character: 7 }, position(80, 120), storage);
+    expect(recallPlace('s1', position(80, 120), storage)).toBe(7);
+    expect(recallPlace('s1', position(76, 100), storage)).toBeUndefined();
+  });
+  test('a late reply for the same passage but another character cannot replace a newer pending write', () => {
+    const storage = fakeStorage();
+    sendingPlace('s1', { ordinal: 76, character: 985 }, storage);
+    rememberPlace('s1', { ordinal: 76, character: 40 }, position(76, 100), storage);
+    expect(recallPlace('s1', position(76, 100), storage)).toBeUndefined();
+    rememberPlace('s1', { ordinal: 76, character: 985 }, position(76, 120), storage);
+    expect(recallPlace('s1', position(76, 120), storage)).toBe(985);
+  });
+  test('opens on the pane view, else the matching refinement, never over a newer remote position', () => {
+    const storage = fakeStorage();
+    rememberPlace('s1', { ordinal: 76, character: 985 }, position(76, 100), storage);
+    expect(openingPoint({ ordinal: -1, offset: 0 }, 's1', position(76, 100), storage)).toEqual({
+      ordinal: 76,
+      offset: 0,
+      character: 985,
+    });
+    expect(openingPoint({ ordinal: -1, offset: 0 }, 's1', position(76, 900), storage)).toEqual({
+      ordinal: 76,
+      offset: 0,
+    });
+    expect(openingPoint({ ordinal: -1, offset: 0 }, 's1', position(3, 100, 's2'), storage)).toEqual({
+      ordinal: 0,
+      offset: 0,
+    });
+    expect(openingPoint({ ordinal: 12, offset: -4 }, 's1', position(76, 100), storage)).toEqual({
+      ordinal: 12,
+      offset: -4,
+    });
+    expect(openingPoint({ ordinal: 12, offset: 0, character: 3.5 }, 's1', null, storage).character).toBeUndefined();
+    expect(openingPoint({ ordinal: 12, offset: 0, character: 40 }, 's1', null, storage).character).toBe(40);
+  });
+});
 
 const passages: Passage[] = ['First 😀 passage', 'Middle marked text', 'Final passage'].map((text, ordinal) => ({
   id: `p${ordinal}`,
@@ -168,5 +285,36 @@ describe('reader highlight ranges', () => {
         ?.citations.map(value => value.id),
     ).toEqual(['c1', 'c2']);
     expect(citationRange(passages[0]!, { ...citation, end: citation.start }, ordinals)).toBeNull();
+  });
+});
+
+describe('search match ranges', () => {
+  const words = Array.from({ length: 40 }, (_, index) => `w${index}`).join(' ');
+  const parts = (...values: [string, boolean?][]) => values.map(([text, match]) => ({ text, match: !!match }));
+  test('places a match in its window, not at the word elsewhere in the passage', () => {
+    const text = `😀 İ fruition. ${words} and fruition more ${words}`;
+    const found = matchRanges(text, parts([' … w39 and ' + '', false], ['fruition', true], [' more w0 w1 … ', false]));
+    expect(found).toHaveLength(1);
+    expect(text.slice(found[0]!.start, found[0]!.end)).toBe('fruition');
+    expect(found[0]!.start).toBe(text.lastIndexOf('fruition'));
+  });
+  test('reads every match of a whole short passage', () => {
+    const text = 'the cat and the dog';
+    expect(matchRanges(text, parts(['the', true], [' cat and ', false], ['the', true], [' dog', false]))).toEqual([
+      { start: 0, end: 3 },
+      { start: 12, end: 15 },
+    ]);
+  });
+  test('finds nothing when the window is not in the text', () => {
+    expect(matchRanges('abc', parts(['xyz', true]))).toEqual([]);
+  });
+  test('marks a found match without making it a highlight', () => {
+    const passage = passages[1]!;
+    const segments = passageSegments(passage, [], null, { passageId: passage.id, start: 7, end: 13 });
+    expect(segments.filter(segment => segment.found).map(segment => segment.text)).toEqual(['marked']);
+    expect(segments.every(segment => segment.citations.length === 0 && !segment.flash)).toBe(true);
+    expect(
+      passageSegments(passages[0]!, [], null, { passageId: passage.id, start: 7, end: 13 }).some(s => s.found),
+    ).toBe(false);
   });
 });

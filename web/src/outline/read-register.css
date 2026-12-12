@@ -291,6 +291,10 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  /* The answer's own inline cross-reference stays; a hanging mark would cover the holder label beside it. */
+  .reading-answer-value .row-sigla {
+    display: none;
+  }
   .reading-answer-value {
     flex: 1;
     min-width: 0;
@@ -323,6 +327,31 @@
   }
   .reading-verdict-current:has(> .reading-verdict-text) {
     border-left-color: var(--accent);
+  }
+  .reading-root-answer {
+    margin-top: var(--section-gap);
+  }
+  /* The root answer keeps its Assessment menu (accept, aporia, remove) as a quiet ellipsis; the label above already
+   carries the date and status, so the button's own text is not repeated. */
+  .reading-root-answer .reading-verdict-text .outline-capability-metadata {
+    display: inline-flex;
+    flex: none;
+  }
+  .reading-root-answer .reading-verdict-text .outline-capability-metadata > :not(.outline-answer) {
+    display: none;
+  }
+  .reading-root-answer .reading-verdict-text .outline-answer {
+    font-size: 0;
+    min-width: 0;
+    padding-inline: var(--space-8);
+  }
+  .reading-root-answer .reading-verdict-text .outline-answer::after {
+    content: "…";
+    font: var(--apparatus);
+    color: var(--muted);
+  }
+  .reading-root-answer .reading-verdict-text .outline-answer:hover::after {
+    color: var(--accent);
   }
   .reading-verdict-label {
     display: flex;

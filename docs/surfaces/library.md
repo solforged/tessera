@@ -12,9 +12,8 @@ Tokens, shell and shared popup patterns are in [design](../design.md).
 Every layout starts with the `Sources and highlights` eyebrow and the Library
 title. Source tabs offer Select and Add actions. On a phone both sit in one
 `···` pull-down in the nav bar (Add source, then Select, or Done while
-selecting) and Search is Find in the tab bar. Highlights keeps a search button
-in the nav bar there. Source tabs elsewhere keep the search field visible below
-the tabs. Collections and Highlights keep their own heading actions.
+selecting). Search library opens the search field on source tabs and inside a
+collection. On larger screens the field stays visible below the tabs.
 
 Reading, Inbox and Highlights are the fixed primary tabs; only Highlights shows
 its nonzero unprocessed count. More holds All, Collections, Finished, Abandoned
@@ -22,19 +21,18 @@ and saved views, including Not started when saved, and takes the chosen
 secondary view's name. The selected tab's 2 px gilt rule spans its label and
 count on the strip's baseline. The last tab is remembered per workshop.
 
-The cover keeps its local Search for the Highlights tab and collection
-filtering: it filters titles and creators within the current reading state or
-collection, preserving Browse filters and exposing sort, grouping and export
-controls. Global Find's Books and Highlights scopes open matching atoms and
-passages instead of narrowing that catalog, and its highlight search loads at
-most 500 highlights. The nav bar's `···` button has the 44 pt `--touch-target`
+Search library filters titles and creators within the current reading state or
+collection and keeps Browse filters. Global Find's Books and Highlights scopes
+open matching atoms and passages instead of narrowing that catalog. Find loads
+at most 500 highlights. The nav bar's `···` button has the 44 pt `--touch-target`
 hit area.
 
 Source tabs show a controls row below the tabs: a 28 px search field, a sort
 menu (Added, Title, Author, Year, Last read, Progress, then Group and Save
 view…), the List and Shelf toggles, Browse and an Export menu (BibTeX, CSL JSON,
-Markdown) for the selection or the listed sources. On the touch cover layout,
-Search reveals this row. Browse is disabled where the tab has nothing to browse
+Markdown) for the selection or the listed sources. Search includes authors,
+editors and translators. On the touch cover layout, Search reveals this row.
+Browse is disabled where the tab has nothing to browse
 and Export while nothing is listed. Collections puts its heading and New
 collection below the tabs. Without a Browse rail, the heading, controls and
 sources share the centered page measure. A rendered rail and the source measure
@@ -486,6 +484,9 @@ toolbar rather than a permanent navigator. The tab strip keeps its place from
 the other tabs; the desk's controls span the desk below it. Until the workshop
 has a highlight there is no desk, so the controls and the empty message keep the
 other tabs' measure and offset.
+
+Back from the reader returns to the selected highlight with the same source,
+chapter and filters.
 
 Sources retain newest-highlight order. Each source's passages retain ordinal and
 selection-offset order, including distinct overlapping selections. Queue

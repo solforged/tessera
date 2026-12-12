@@ -558,7 +558,10 @@ export function createOutlineRows(
     const valueField = createMemo(() => definitionsById().get(fieldEntryId(doc.block(parent())?.text ?? '') ?? ''));
     const inline = () => inlineFields().has(parent());
     // Field entries are whole-row links to their definition, and values belong to their field; neither is an embed.
-    const embed = createMemo(() => (field() || inline() ? undefined : embedTarget(block()?.text ?? '')));
+    // Read names an argument's target and leaves the target's details to its own slip, so only Outline unfolds it.
+    const embed = createMemo(() =>
+      field() || inline() || (propsRow.natural && block()?.relation) ? undefined : embedTarget(block()?.text ?? ''),
+    );
     const viewEmbed = createMemo(() => (field() || inline() ? undefined : viewEmbedTarget(block()?.text ?? '')));
     // Values of one entry line up in one column; only the first carries the field's name.
     const labelled = () => {

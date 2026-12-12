@@ -403,6 +403,7 @@
     padding: 0 var(--space-24);
   }
   .reader-page-frame {
+    position: relative;
     flex: 1;
     min-height: 0;
     max-width: 100%;
@@ -410,6 +411,16 @@
     touch-action: pan-y pinch-zoom;
     container-name: reader-page;
     container-type: size;
+  }
+  /* The layout ends at the last column drawn, so a last page whose second column is empty could not be scrolled to and would stop a column short, over the one before. A one-pixel mark at the page's far edge (set from the page count) gives the frame that room. */
+  .reader-page-frame::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: calc(var(--reader-page-end, 1px) - 1px);
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
   }
   .reader-flow {
     height: 100%;
@@ -913,6 +924,11 @@
     height: 1em;
   }
   .reader-flash {
+    outline: 1px solid var(--accent);
+  }
+  /* Find lands on its match and lights the words once, as a revealed highlight does: the flash outline and a tint that leaves any ink band under it. */
+  .reader-found {
+    background-color: var(--accent-tint);
     outline: 1px solid var(--accent);
   }
   .reader-placeholder {

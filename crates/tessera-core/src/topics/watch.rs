@@ -6,7 +6,7 @@ use rusqlite::hooks::Action;
 use rusqlite::session::{ChangesetItem, Session};
 use rusqlite::types::ValueRef;
 
-use super::{BlockChange, TABLES, Topic, classify};
+use super::{BlockChange, TABLES, Topic, classify, has_words};
 use crate::{Batch, Result};
 
 /// Records a commit's net row changes from before its first write.
@@ -76,7 +76,28 @@ impl BlockChange {
         };
         let changed =
             |column: usize| action != Action::SQLITE_UPDATE || item.new_value(column).is_ok();
+        // Borrowed from the changeset: a keystroke copies no text.
+        let words =
+            |side: Option<ValueRef<'_>>| side.and_then(|text| text.as_str().ok()).map(has_words);
+        let old = |column: usize| item.old_value(column).ok();
+        let new = |column: usize| item.new_value(column).ok();
+        let moved_from = match action {
+            Action::SQLITE_INSERT => None,
+            Action::SQLITE_DELETE => old(columns.parent_id).and_then(owned),
+            _ if changed(columns.parent_id) => old(columns.parent_id).and_then(owned),
+            _ => None,
+        };
         Self {
+            previous_parent: moved_from,
+            words: match action {
+                Action::SQLITE_INSERT => Some((false, words(new(columns.text)).unwrap_or(false))),
+                Action::SQLITE_DELETE => Some((words(old(columns.text)).unwrap_or(false), false)),
+                _ if changed(columns.text) => Some((
+                    words(old(columns.text)).unwrap_or(false),
+                    words(new(columns.text)).unwrap_or(false),
+                )),
+                _ => None,
+            },
             id: value(columns.id)
                 .and_then(owned)
                 .expect("a blocks change names its key"),

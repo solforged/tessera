@@ -9,6 +9,7 @@ import {
   on,
   onCleanup,
   onMount,
+  untrack,
 } from 'solid-js';
 import type { Accessor, Setter } from 'solid-js';
 import type { HighlightResult, HighlightRow } from '../api/types';
@@ -30,7 +31,10 @@ import {
   highlightEmptyMessage,
   highlightMeta,
   highlightProse,
+  highlightQueuePlace,
   nextUnprocessedHighlight,
+  restoredHighlight,
+  sameHighlightPlace,
 } from './query';
 
 export type HighlightFilterPopupKind = 'highlight-filters' | 'highlight-sources' | 'highlight-chapters' | 'tags';
@@ -51,16 +55,20 @@ export interface HighlightsTriageOptions {
   scroll: () => HTMLDivElement | undefined;
   disposed: () => boolean;
   update(patch: Partial<LibraryViewState>): void;
+  /** Reports view state that lists nothing differently, so the pane's history entry returns to it. */
+  remember(patch: Partial<LibraryViewState>): void;
   openSource(target: OpenTarget, beside: boolean): void;
   setCommandError: Setter<string>;
   openMenu(anchor: HTMLElement, label: string, items: MenuItem[]): void;
 }
 
 export function createHighlightsTriage(options: HighlightsTriageOptions) {
+  // The queue returns as it was left: source, section and passage ride in the pane's history entry.
+  const remembered = untrack(options.target).highlightPlace;
   const [tagQuery, setTagQuery] = createSignal('');
-  const [highlightSource, setHighlightSource] = createSignal<string | null>(null);
-  const [highlightChapter, setHighlightChapter] = createSignal<string | null>(null);
-  const [selectedHighlightId, setSelectedHighlightId] = createSignal<string | null>(null);
+  const [highlightSource, setHighlightSource] = createSignal<string | null>(remembered?.source ?? null);
+  const [highlightChapter, setHighlightChapter] = createSignal<string | null>(remembered?.chapter ?? null);
+  const [selectedHighlightId, setSelectedHighlightId] = createSignal<string | null>(remembered?.citationId ?? null);
   const [highlightPassageOpen, setHighlightPassageOpen] = createSignal(false);
   const [highlightBusy, setHighlightBusy] = createSignal(false);
   const [followingPassage, setFollowingPassage] = createSignal<string[]>([]);
@@ -130,12 +138,42 @@ export function createHighlightsTriage(options: HighlightsTriageOptions) {
   const selectedHighlight = createMemo(() => highlightQueue().find(row => row.citation.id === selectedHighlightId()));
   const highlightIndex = createMemo(() => highlightQueue().findIndex(row => row.citation.id === selectedHighlightId()));
 
+  function revealSelected() {
+    if (options.disposed()) return;
+    const id = untrack(selectedHighlightId);
+    Array.from(options.scroll()?.querySelectorAll<HTMLElement>('[data-library-row]') ?? [])
+      .find(row => row.dataset.libraryRow === id)
+      ?.scrollIntoView({ block: 'nearest' });
+  }
+  // Until rows arrive there is nothing to judge a remembered selection by, and a default would forget it. The first rows
+  // may be a cached read, so until the service answers, a citation that has left the queue gives way to the row now at
+  // its index rather than the first.
+  const cached = untrack(options.highlights);
+  let returning = remembered !== undefined;
   createEffect(() => {
+    const result = options.highlights();
+    if (!result) return;
     const rows = highlightQueue();
-    if (!rows.some(row => row.citation.id === selectedHighlightId())) {
-      setSelectedHighlightId(rows[0]?.citation.id ?? null);
+    const id = selectedHighlightId();
+    if (!rows.some(row => row.citation.id === id)) {
+      setSelectedHighlightId(restoredHighlight(rows, id, returning ? remembered : undefined));
       if (!rows.length) setHighlightPassageOpen(false);
     }
+    if (returning) {
+      returning = result === cached;
+      requestAnimationFrame(revealSelected);
+    }
+  });
+  // The place follows the live selection, so it never names a quote an edit has taken out of the queue.
+  createEffect(() => {
+    if (!options.highlights()) return;
+    const place = highlightQueuePlace(
+      { source: highlightSource(), chapter: highlightChapter() },
+      highlightQueue(),
+      selectedHighlightId(),
+    );
+    if (place && !sameHighlightPlace(place, untrack(options.target).highlightPlace))
+      untrack(() => options.remember({ highlightPlace: place }));
   });
 
   createEffect(

@@ -10,6 +10,7 @@ import {
   filterOperators,
   matchFieldEntry,
   missingQueryFields,
+  newRowPlacement,
   noteIndexQuery,
   noteTableQuery,
   queriesEqual,
@@ -472,5 +473,14 @@ describe('untouched view', () => {
     ];
     expect(sortLabel({ by: 'field', field: '@creator', direction: 'asc' }, fields)).toBe('Creator ↑');
     expect(sortLabel({ by: 'field', field: '@created', direction: 'desc' }, fields)).toBe('Created ↓');
+  });
+});
+
+describe('a note added from the table', () => {
+  test('only a row absent from every returned row is filtered out', () => {
+    const rows = [{ block: { block: { id: 'porta' } } }];
+    expect(newRowPlacement(rows, 1, 'porta')).toBe('shown');
+    expect(newRowPlacement(rows, 1, 'casa')).toBe('filtered');
+    expect(newRowPlacement(rows, 2, 'casa')).toBe('beyond');
   });
 });

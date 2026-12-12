@@ -1137,6 +1137,8 @@ function CardReviewPane(props: ReviewPaneProps) {
   const deckName = createMemo(
     () => scope() ?? (deckId() ? (nameForDeck(deckId()!) ?? 'Unavailable deck') : 'All cards'),
   );
+  // A block session's subject is the tested text, so its title stays neutral while the session is open; the summary keeps the subject.
+  const titleText = () => (scope() !== null && sessionActive() ? 'Block review' : deckName());
   const progressLabel = () =>
     `${Math.min(gradedCount() + 1, gradedCount() + rows().length)} of ${gradedCount() + rows().length}`;
   const emptyWorkshop = () => !session() && ready() && inventory() === 0;
@@ -1178,7 +1180,7 @@ function CardReviewPane(props: ReviewPaneProps) {
     <header class="review-header">
       <div ref={heading} class="review-heading">
         <div class="review-register">Review</div>
-        <h1>{deckName()}</h1>
+        <h1>{titleText()}</h1>
       </div>
       <Show when={!sessionActive() && !phone()}>
         <Show when={otherSessions().length}>
@@ -1275,7 +1277,7 @@ function CardReviewPane(props: ReviewPaneProps) {
                 }
               />
               <div class="review-glass-title">
-                <h1>{deckName()}</h1>
+                <h1>{titleText()}</h1>
                 <span class="review-progress-label">
                   {leaving() ? '\u00a0' : ready() ? progressParts() : 'Loading cards…'}
                 </span>

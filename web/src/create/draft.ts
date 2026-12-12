@@ -7,7 +7,7 @@ import type { EntityKind } from '../outline/holders';
 import { ensureField } from '../outline/source-fields';
 import { fieldEntryId } from '../core/field-entry';
 import { captureSection, type TodayTemplate } from '../tasks/today-template';
-import { inferKind, type CreateInto, type CreateKind, type CreateRequest } from './request';
+import { inferKind, type CreatedNote, type CreateInto, type CreateKind, type CreateRequest } from './request';
 
 export const webAddress = (text: string) => (/^https?:\/\/\S+$/i.test(text.trim()) ? text.trim() : null);
 
@@ -131,7 +131,7 @@ export async function draftFieldOperations(
 export async function createPageDraft(
   workshop: WorkshopClient,
   request: { kind: CreateKind; noteKind?: NoteKind; text: string; gist?: string; fields?: DraftFieldsState },
-): Promise<{ pageId: string; caretId?: string; caretOffset: number; created: boolean }> {
+): Promise<{ pageId: string; caretId?: string; caretOffset: number; note?: CreatedNote }> {
   const text = request.text.trim(),
     typed = request.kind.startsWith('type:');
   if (!text) throw new Error('A title cannot be empty.');
@@ -161,7 +161,12 @@ export async function createPageDraft(
       ...(await draftFieldOperations(workshop, atomId, [], definitions, request.fields?.values ?? {}, null)),
     ];
     await workshop.commit(operations, 'Add note and cards', [pageId]);
-    return { pageId, caretId: atomId, caretOffset: text.length, created: false };
+    return {
+      pageId,
+      caretId: atomId,
+      caretOffset: text.length,
+      note: { id: atomId, title: text, pageId, page: false },
+    };
   }
   const pageId = existingId ?? ulid(),
     caretId = existingId ? undefined : ulid();
@@ -260,7 +265,12 @@ export async function createPageDraft(
         operations,
         `New ${request.noteKind?.name.toLocaleLowerCase() ?? (request.kind === 'note' ? 'note' : request.kind)}`,
       );
-    return { pageId, caretId, caretOffset: line.length, created: !existingId };
+    return {
+      pageId,
+      caretId,
+      caretOffset: line.length,
+      note: existingId ? undefined : { id: pageId, title: text, pageId, page: true },
+    };
   } finally {
     doc?.release();
   }

@@ -92,6 +92,26 @@ export function readingRowSource(text: string): string | undefined {
   return match && stableId.test(match[1]!) ? match[1] : undefined;
 }
 
+/**
+ * Reading's heading count: distinct sources, each once however many rows point at it. Rows that are not a source
+ * reference, such as standalone notes and cards, are entries and never counted as a source.
+ */
+export function readingTally(texts: readonly string[]): string {
+  const sources = new Set<string>();
+  let entries = 0;
+  for (const text of texts) {
+    const source = readingRowSource(text);
+    if (source) sources.add(source);
+    else entries += 1;
+  }
+  return [
+    sources.size && `${sources.size} source${sources.size === 1 ? '' : 's'}`,
+    entries && `${entries} ${entries === 1 ? 'entry' : 'entries'}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /** A Reading row's text: the source by its short title, with the reader's position when the row was written. */
 export function readingRowText(id: string, title: string, position?: string | null): string {
   const clean = (value: string) =>

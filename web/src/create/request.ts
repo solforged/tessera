@@ -31,10 +31,20 @@ export interface CreateRequest {
   focus?: 'kind';
 }
 
+/** The note a slip just made. A recipe note is a row of its journal day, so `pageId` is not always `id`. */
+export interface CreatedNote {
+  id: string;
+  title: string;
+  /** The page that holds the note: itself for a page, the journal day for a recipe note. */
+  pageId: string;
+  /** Only a newly made page can be undone by deleting it; a recipe note's journal day is never deleted. */
+  page: boolean;
+}
+
 /** Optional shell overrides when a pane opens the shared creation slip. */
 export interface CreateOptions {
   defaultBeside?: boolean;
-  onCreated?(pageId: string): void;
+  onCreated?(note: CreatedNote): void;
   onOpen?(target: OpenTarget, beside: boolean): void;
 }
 

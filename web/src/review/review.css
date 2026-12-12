@@ -527,6 +527,17 @@
       min-height: var(--touch-target);
     }
   }
+  /* A narrow pane, not only a touch screen, stacks the queue over its forecast: side by side, the three queue tabs wrap and
+     the fourteen day labels shrink below legibility. The phone layout below sets its own sizes. */
+  @container pane (max-width: 719px) {
+    .review-overview {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-24);
+    }
+    .review-queue-controls {
+      flex-wrap: nowrap;
+    }
+  }
   .review-decks table {
     width: 100%;
     border-collapse: collapse;

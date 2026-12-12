@@ -793,18 +793,30 @@
   }
   .library-passage-pager {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-8);
+    gap: var(--space-4) var(--space-8);
   }
+  .library-passage-pager > .button {
+    flex: none;
+    white-space: nowrap;
+  }
+  .library-passage-pager > .library-highlight-meta {
+    min-width: 0;
+    white-space: nowrap;
+  }
+  /* The dock is as wide as the passage column, so a narrow pane wraps the actions onto a second row instead of
+   squeezing a label past its button. Each label keeps its full width; the buttons share the leftover space. */
   .library-highlight-primary {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-8);
   }
   .library-highlight-primary .button {
-    flex: 0 1 auto;
-    min-width: 0;
+    flex: 1 1 auto;
+    max-width: 100%;
     padding-inline: var(--space-8);
     white-space: nowrap;
   }
@@ -816,7 +828,14 @@
     margin-left: var(--space-4);
   }
   @container highlight-dock (max-width: 560px) {
-    .library-highlight-primary .button kbd {
+    .library-highlight-primary .button kbd,
+    .library-passage-pager .button kbd {
+      display: none;
+    }
+  }
+  /* In the narrowest passage column the pager keeps its words and drops the arrows. */
+  @container highlight-dock (max-width: 320px) {
+    .library-passage-pager > .button > .icon {
       display: none;
     }
   }
@@ -903,14 +922,22 @@
     .library-highlight-scope.button {
       min-height: var(--touch-target);
     }
-    .library-highlight-primary {
-      grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr)) var(--touch-target);
+    .library-highlight-primary .button.icon-only {
+      min-width: var(--touch-target);
     }
     .library-highlight-dock kbd {
       display: none;
     }
   }
   @container library-pane (max-width: 719px) {
+    .library-highlight-dock,
+    .library-passage-heading,
+    .library-passage-scroll {
+      padding-inline: var(--space-12);
+    }
+    .library-passage-quote {
+      padding-left: var(--space-8);
+    }
     .library-highlight-primary {
       gap: var(--space-4);
     }

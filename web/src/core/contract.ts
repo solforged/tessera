@@ -191,6 +191,15 @@ export interface RevisitsViewState {
   revisitId?: string;
 }
 export type LibraryGroup = 'none' | 'author' | 'year' | 'decade' | 'publisher' | 'language';
+/** Where the Highlights queue stood, so Back, a reload or a copied pane returns to the passage just read. */
+export interface HighlightPlace {
+  /** The scope: one source and one of its sections, or all. */
+  source: string | null;
+  chapter: string | null;
+  /** The selected citation, and its index in the scoped queue for when that citation has since left it. */
+  citationId: string | null;
+  index: number;
+}
 export interface LibraryViewState {
   view: string | null;
   collection?: string | null;
@@ -202,13 +211,16 @@ export interface LibraryViewState {
   unprocessedOnly: boolean;
   colors: string[];
   tags: string[];
+  /** Absent until a queue has been shown. Not part of the query, so it never reloads the rows. */
+  highlightPlace?: HighlightPlace;
   scroll: number;
 }
-/** `ordinal` is the top passage; `offset` its pixel offset from the pane's top. */
+/** `ordinal` is the top passage; `offset` its pixel offset from the pane's top; `character` the first visible UTF-16 offset in its text, present only inside the passage. */
 export interface ReaderViewState {
   snapshotId: string | null;
   ordinal: number;
   offset: number;
+  character?: number;
 }
 
 /** Phone tabs retain independent, JSON-serializable histories in each working pane. */

@@ -331,17 +331,19 @@ impl Workshop {
                 .unwrap_or_default();
             source_siglum(&mut source, &page.text, &fields);
             let creators = crate::library_export::creators(&fields).to_vec();
+            let people = people_by_source
+                .remove(&source.block_id)
+                .unwrap_or_default();
+            // Search covers the same credited names the People filter does: authors, editors and translators.
             if let Some(text) = &text
                 && !crate::aliases::fold(&page.text).contains(text.as_str())
                 && !creators
                     .iter()
+                    .chain(people.iter().map(|person| &person.name))
                     .any(|s| crate::aliases::fold(s).contains(text.as_str()))
             {
                 continue;
             }
-            let people = people_by_source
-                .remove(&source.block_id)
-                .unwrap_or_default();
             let published = fields.get("published").and_then(|values| values.first());
             let publisher = fields.get("publisher").and_then(|values| values.first());
             let language = fields

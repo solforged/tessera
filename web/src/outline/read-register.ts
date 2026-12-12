@@ -2,7 +2,7 @@ import type { FieldDefinition, PositionQuestion } from '../api/types';
 import type { PageDocument } from '../document/contract';
 import { matchFieldEntry } from '../table/query';
 import { positionFields, positionRelations, readingPassages } from './perspectives';
-import { earlierKey, verdictAssessments } from './assessments';
+import { answerRows, earlierKey, verdictAssessments } from './assessments';
 import { isCatalogueField } from '../library/details';
 import { definedFieldEntries, fieldBedRows, fieldRole } from '../fields/roles';
 import { fieldLabel } from '../fields/kinds';
@@ -186,6 +186,11 @@ export function readingRegister(
     return { criterion, questions, answers };
   });
   if (!rows) return { opening: [], remaining: [], sectionId, slips, disagreements: groups };
+  // The page's own question answers once, after the perspectives; its assessments leave the ordinary rows.
+  const answers = doc.root()?.question ? verdictAssessments(doc, doc.pageId) : null;
+  if (answers?.shown)
+    for (const block of [answers.shown, ...answers.earlier])
+      for (const id of answerRows(doc, block.id)) omitted.add(id);
   const fieldEntries = entries ?? definedFieldEntries(doc, { get: definition });
   const source = !!doc.root()?.source;
   const ordinary: string[] = [];
@@ -269,6 +274,17 @@ export function readingDisagreementRows(
       answer.entryId ? doc.outline.children(answer.entryId).filter(id => !doc.isArchived(id)) : [],
     ),
     ...verdicts,
+  ];
+}
+
+/** Rows of the page's own question's answer: the current one or newest draft, then earlier ones once unfolded. */
+export function readingAnswerRows(doc: PageDocument, disclosures: ReadonlySet<string>): string[] {
+  if (!doc.root()?.question) return [];
+  const { shown, earlier } = verdictAssessments(doc, doc.pageId);
+  if (!shown) return [];
+  return [
+    ...answerRows(doc, shown.id),
+    ...(disclosures.has(earlierKey(doc.pageId)) ? earlier.flatMap(block => answerRows(doc, block.id)) : []),
   ];
 }
 

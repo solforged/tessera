@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { CHARACTERS_PER_MINUTE, CHUNK_LIMIT, pageChunk, timeLeft } from './paged';
+import {
+  CHARACTERS_PER_MINUTE,
+  CHUNK_LIMIT,
+  boxColumn,
+  columnAt,
+  pageChunk,
+  pageOfColumn,
+  pagesEnd,
+  pagesFor,
+  timeLeft,
+} from './paged';
 
 describe('pageChunk', () => {
   const book = [
@@ -49,6 +59,44 @@ describe('pageChunk', () => {
         5 + CHUNK_LIMIT,
       ),
     ).toEqual({ first: 5 + CHUNK_LIMIT, last: 5 + CHUNK_LIMIT * 2 - 1 });
+  });
+});
+
+describe('page columns', () => {
+  // Two 561 px columns 48 apart, as at 1440 px: a page is 1170 px wide and the next starts 1218 px on.
+  const column = 609,
+    width = 1170,
+    stride = 1218;
+  const piece = (index: number, height = 500) => ({ right: index * column + 561, width: 561, height });
+
+  test('a point belongs to its own column, even a little left of it, and not to the next past its right edge', () => {
+    expect(columnAt(column - 1, column)).toBe(1);
+    expect(columnAt(column + 561, column)).toBe(1);
+    expect(columnAt(-4, column)).toBe(0);
+  });
+
+  test('an odd last column keeps a page, and the frame must reach a column past where the layout ends', () => {
+    expect(pagesFor(12, 2)).toBe(7);
+    expect(pagesEnd(7, stride, width)).toBe(12 * column + 561 + column);
+    expect(pagesFor(11, 2)).toBe(6);
+    expect(pagesEnd(6, stride, width)).toBe(11 * column + 561);
+  });
+
+  test('page offsets, columns and counts agree for one and two columns', () => {
+    for (const columns of [1, 2]) {
+      const columnStride = stride / columns;
+      for (let page = 0; page < 20; page++) {
+        const first = columnAt(page * stride, columnStride);
+        expect(pageOfColumn(first, columns)).toBe(page);
+        expect(pagesFor(first, columns)).toBe(page + 1);
+      }
+    }
+  });
+
+  test('a box counts to the last column it is drawn in; hidden and empty ones draw nothing', () => {
+    expect(boxColumn([piece(10), piece(11), piece(12)], 0, column)).toBe(12);
+    expect(boxColumn([], 0, column)).toBe(-1);
+    expect(boxColumn([piece(11), piece(12, 0)], 0, column)).toBe(11);
   });
 });
 

@@ -9,6 +9,50 @@ import {
   valueLabel,
 } from './source';
 import { isoLanguageNames } from '../library/languages';
+import { inSourceOrder, sourceReadingOrder } from '../library/source-order';
+import { OutlineIndex } from '../document/outline-index';
+import type { PageDocument } from '../document/contract';
+
+/** A source page of `[id, parent, depth, ordinal?, offset?]` rows in outline order; a row with an ordinal cites the page. */
+function sourcePage(...rows: [string, string, number, number?, number?][]) {
+  const outline = new OutlineIndex('src');
+  outline.replace(rows.map(([id, parentId, depth]) => ({ id, parentId, depth })));
+  const blocks = new Map(
+    rows.map(([id, , , ordinal, offset]) => [
+      id,
+      {
+        text: id,
+        citations: ordinal === undefined ? [] : [{ source_id: 'src', ordinal, start: { offset: offset ?? 0 } }],
+      },
+    ]),
+  );
+  return { pageId: 'src', outline, block: (id: string) => blocks.get(id) } as unknown as PageDocument;
+}
+const noFields = new Map<string, FieldDefinition>();
+
+describe('source reading order', () => {
+  test('a mark added later takes its passage and offset, keeping its notes beneath it', () => {
+    const doc = sourcePage(
+      ['h247', 'src', 0, 246, 0],
+      ['h247note', 'h247', 1],
+      ['h83', 'src', 0, 82, 40],
+      ['h83a', 'src', 0, 82, 5],
+      ['h66', 'src', 0, 65, 0],
+      ['h66note', 'h66', 1],
+    );
+    const outline = ['h247', 'h247note', 'h83', 'h83a', 'h66', 'h66note'];
+    const order = sourceReadingOrder(doc, outline, noFields);
+    expect(order).toEqual(['h66', 'h66note', 'h83a', 'h83', 'h247', 'h247note']);
+  });
+
+  test('rows rearranged outside source order return to it group by group', () => {
+    const doc = sourcePage(['b', 'src', 0, 5], ['b1', 'b', 1], ['a', 'src', 0, 2], ['a1', 'a', 1]);
+    const order = sourceReadingOrder(doc, ['b', 'b1', 'a', 'a1'], noFields);
+    expect(order).toEqual(['a', 'a1', 'b', 'b1']);
+    // Outline order with a nested row moved first still leaves each group's rows together, in source order.
+    expect(inSourceOrder(doc, ['b', 'b1', 'a', 'a1'], order)).toEqual(order);
+  });
+});
 
 describe('source outline metadata', () => {
   test('recognizes reference and inline field entries without treating prose as metadata', () => {

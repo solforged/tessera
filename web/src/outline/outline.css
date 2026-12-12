@@ -43,21 +43,23 @@
   }
 
   /* The apparatus appears only when its real side column fits beside the text measure. Sigla hang in the margin left of
-   the rows, so where the centred column leaves too little room the whole column (heading, rows and sections) steps right
-   by the same rail and gives up that width, whether or not a siglum is on the page yet: the title and the text share one
-   edge and nothing jumps when the first siglum appears. */
+   the rows, so where the centred column leaves too little room the whole column (heading, rows, sections, branches and
+   the decision journal) steps right by the same rail and gives up that width, whether or not a siglum is on the page
+   yet: the title and the text share one edge and nothing jumps when the first siglum appears. */
   .outline-apparatus {
     display: none;
   }
   @container outline-pane (min-width: 1096px) {
-    .has-apparatus > :is(.section-navigator, .outline-heading, .outline-list, .related-sections, .add-first-block) {
+    .has-apparatus > :is(.section-navigator, .outline-heading, .outline-list, .related-sections, .add-first-block),
+    .has-apparatus > .question-branches {
       --outline-column-start: calc((100cqi - var(--measure) - var(--space-48) - var(--apparatus-width)) / 2);
       --sigla-rail-space: max(
         0px,
         calc(var(--siglum-width) + var(--space-8) + var(--gutter) - var(--outline-column-start))
       );
     }
-    .has-apparatus > :is(.section-navigator, .outline-heading, .related-sections, .add-first-block) {
+    .has-apparatus > :is(.section-navigator, .outline-heading, .related-sections, .add-first-block),
+    .has-apparatus > .question-branches {
       margin-left: calc(var(--outline-column-start) + var(--sigla-rail-space));
       margin-right: 0;
       max-width: calc(var(--measure) - var(--sigla-rail-space));

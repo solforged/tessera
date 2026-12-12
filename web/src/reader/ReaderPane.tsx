@@ -36,8 +36,16 @@ import { Picker } from '../ui/Picker';
 import { Popup } from '../ui/Popup';
 import { HighlightComposer } from './HighlightComposer';
 import type { HighlightNoteDraft } from './HighlightComposer';
-import { passageNode, selectionInPassages } from './passages';
-import type { PassageSelection } from './passages';
+import {
+  adoptPlace,
+  matchRanges,
+  openingPoint,
+  passageNode,
+  rememberPlace,
+  selectionInPassages,
+  sendingPlace,
+} from './passages';
+import type { FoundRange, PassageSelection } from './passages';
 import { extendSelection, followOn, leadIn, sentenceAt, shrinkSelection } from './sentences';
 import type { SelectionUnit, SentenceSelection } from './sentences';
 import { ReaderSettingsPopup, readerSettings, readerStyle } from './ReaderSettings';
@@ -101,6 +109,37 @@ type AnnotationInput = {
   composerText?: string;
 };
 const prose: Partial<Record<Passage['kind'], true>> = { paragraph: true, quote: true, list_item: true };
+type Viewpoint = { ordinal: number; offset: number; character?: number };
+
+/** A character's box, or its nearest neighbour's where whitespace collapsed to nothing. */
+function boxAt(node: Text, index: number): DOMRect | undefined {
+  for (let step = 0; step < 4; step++)
+    for (const at of step ? [index + step, index - step] : [index])
+      if (at >= 0 && at < node.length) {
+        const rect = characterRect(node, at);
+        if (rect) return rect;
+      }
+}
+/** The box of one character of a passage's text. */
+function characterBox(row: HTMLElement, character: number): DOMRect | undefined {
+  for (const { node, start } of passageText(row))
+    if (character < start + node.length) return boxAt(node, character - start);
+}
+/** The first character of a passage whose line still reaches below `edge`: the reader's place in a passage taller than what is left above it. */
+function firstCharacterBelow(row: HTMLElement, edge: number): number | undefined {
+  for (const { node, start } of passageText(row)) {
+    const below = (index: number) => (boxAt(node, index)?.bottom ?? 0) > edge;
+    if (!below(node.length - 1)) continue;
+    let low = 0,
+      high = node.length - 1;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (below(middle)) high = middle;
+      else low = middle + 1;
+    }
+    return start + low;
+  }
+}
 
 export function ReaderPane(props: ReaderPaneProps) {
   const api = props.workshop.api;
@@ -118,6 +157,7 @@ export function ReaderPane(props: ReaderPaneProps) {
   const [noteReturn, setNoteReturn] = createSignal<{
     ordinal: number;
     offset: number;
+    character?: number;
     page: PageAnchor | null;
     passageId?: string;
     locator: string;
@@ -126,6 +166,7 @@ export function ReaderPane(props: ReaderPaneProps) {
   const [jumpReturn, setJumpReturn] = createSignal<{
     ordinal: number;
     offset: number;
+    character?: number;
     page: PageAnchor | null;
     label: string;
     landing: number;
@@ -173,6 +214,8 @@ export function ReaderPane(props: ReaderPaneProps) {
     );
   });
   const [flash, setFlash] = createSignal<Citation | null>(null);
+  /** The search match Find landed on, lit in the text for a moment. */
+  const [found, setFound] = createSignal<FoundRange | null>(null);
   const [highlights, setHighlights] = createSignal<HighlightRow[]>([]);
   const [composing, setComposing] = createSignal<HighlightNoteDraft | null>(null);
   /** A new highlight, drawing itself under its words; a note's highlight draws once the note sheet has gone. */
@@ -240,8 +283,11 @@ export function ReaderPane(props: ReaderPaneProps) {
     userScroll = false;
   let reportTimer = 0,
     positionTimer = 0,
-    flashTimer = 0;
-  let pendingPosition: { snapshotId: string; ordinal: number } | null = null;
+    flashTimer = 0,
+    foundTimer = 0;
+  let pendingPosition: { snapshotId: string; ordinal: number; character?: number } | null = null;
+  /** The character a jump put at the top of Scroll: its line starts earlier, but this is where the reader is. */
+  let scrollAnchor: { ordinal: number; character: number } | null = null;
   let keyboardQueue = Promise.resolve(),
     keyboardPending = 0,
     keyboardVersion = 0,
@@ -249,7 +295,7 @@ export function ReaderPane(props: ReaderPaneProps) {
   let besidePressed = false;
   /** The tap that closes a popup or clears a selection does only that: no page turn, no chrome. */
   let dismissingTap = false;
-  let settingsViewport: { ordinal: number; offset: number; character?: number } | null = null,
+  let settingsViewport: Viewpoint | null = null,
     settingsAtStart = false,
     settingsFromPages = false,
     settingsVersion = 0;
@@ -692,6 +738,7 @@ export function ReaderPane(props: ReaderPaneProps) {
     pending.clear();
     locating.clear();
     clearTimeout(positionTimer);
+    scrollAnchor = null;
     setCursor(null);
     setKeyboardRange(null);
     setNoteReturn(null);
@@ -699,6 +746,7 @@ export function ReaderPane(props: ReaderPaneProps) {
     batch(() => {
       setSelection(null);
       setFlash(null);
+      setFound(null);
       setSnapshot(id);
       setChunk(null);
       setContents([]);
@@ -752,6 +800,7 @@ export function ReaderPane(props: ReaderPaneProps) {
       epoch = generation;
     restoring = true;
     userScroll = false;
+    scrollAnchor = null;
     clearTimeout(positionTimer);
     setSelection(null);
     keyboardVersion++;
@@ -778,12 +827,12 @@ export function ReaderPane(props: ReaderPaneProps) {
     // The title's height changes as metadata and fonts settle. Opening it means the scroll origin,
     // not subtracting a height sampled before loadPage and the virtualizer's measurements.
     if (options.titlePage) scroll.scrollTop = 0;
-    else if (options.character !== undefined) {
-      const row = scroll.querySelector<HTMLElement>(`[data-passage-id][data-ordinal="${index}"]`);
-      if (row)
-        for (const { node, start } of passageText(row)) {
-          if (options.character >= start + node.length) continue;
-          const rect = characterRect(node, options.character - start);
+    else {
+      let aligned = false;
+      if (options.character !== undefined) {
+        const row = scroll.querySelector<HTMLElement>(`[data-passage-id][data-ordinal="${index}"]`);
+        const rect = row && characterBox(row, options.character);
+        if (rect) {
           // Citation reveals clear the top fade; position restoration keeps its exact character anchor.
           const top = scroll.getBoundingClientRect().top + topInset();
           const chrome =
@@ -791,10 +840,13 @@ export function ReaderPane(props: ReaderPaneProps) {
               ? Math.max(0, header.getBoundingClientRect().bottom - top)
               : 0;
           const inset = options.reveal ? chrome + cssValue('--space-24') + cssValue('--space-4') : 0;
-          if (rect) scroll.scrollTop += rect.top - top - inset;
-          break;
+          scroll.scrollTop += rect.top - top - inset;
+          aligned = true;
+          if (!options.reveal) scrollAnchor = { ordinal: index, character: options.character };
         }
-    } else if (options.offset) scroll.scrollTop -= options.offset;
+      }
+      if (!aligned && options.offset) scroll.scrollTop -= options.offset;
+    }
     jumpOrigin = scroll.scrollTop;
     restoring = false;
     report();
@@ -876,7 +928,7 @@ export function ReaderPane(props: ReaderPaneProps) {
       if (paged() && back.page) {
         pagedReader.setPageAnchor(back.page);
         await relayoutPages();
-      } else if (!(await jump(back.ordinal, { offset: back.offset }))) return;
+      } else if (!(await jump(back.ordinal, { offset: back.offset, character: back.character }))) return;
       userScroll = true;
       suppressed = false;
       report();
@@ -889,7 +941,7 @@ export function ReaderPane(props: ReaderPaneProps) {
     }
   }
 
-  function visibleRange() {
+  function visibleRange(): Viewpoint | null {
     if (
       !scroll ||
       !scroll.getClientRects().length ||
@@ -900,46 +952,60 @@ export function ReaderPane(props: ReaderPaneProps) {
     if (scroll.classList.contains('reader-paged')) {
       const frame = pagedReader.frame;
       if (!frame?.isConnected) return null;
-      // The first passage that starts on the page. Restoring a passage turns to the page holding its start, so
-      // reporting one begun on an earlier page would walk back a page at every reopen. A passage that fills the
-      // page counts only when none starts there.
-      const view = frame.getBoundingClientRect();
-      let spanning: number | null = null;
-      for (const row of frame.querySelectorAll<HTMLElement>('[data-passage-id]')) {
-        const rects = [...row.getClientRects()].filter(rect => rect.width);
-        if (!rects.length) continue;
-        if (rects[0]!.left >= view.right - 1) break;
-        if (rects[0]!.left > view.left - 1) return { ordinal: Number(row.dataset.ordinal), offset: 0 };
-        if (rects.some(rect => rect.right > view.left + 1)) spanning ??= Number(row.dataset.ordinal);
-      }
-      return spanning === null ? null : { ordinal: spanning, offset: 0 };
+      // The first character on the page, with the passage it belongs to: a passage spanning pages restores to the
+      // page holding that character, not the one holding its start.
+      const first = firstOnPage();
+      if (first) return { ordinal: first.ordinal, offset: 0, ...(first.offset > 0 ? { character: first.offset } : {}) };
+      // A page of only an opening (absorbed headings draw nothing measurable) is the opening's own position.
+      const opening = chunk();
+      return opening && pageIndex() === 0 ? { ordinal: opening.first, offset: 0 } : null;
     }
     const viewport = scroll.getBoundingClientRect(),
       edge = viewport.top + topInset();
-    let first: { ordinal: number; offset: number } | null = null;
+    let first: (Viewpoint & { row: HTMLElement }) | null = null;
     for (const row of scroll.querySelectorAll<HTMLElement>('[data-passage-id]')) {
       const rect = row.getBoundingClientRect(),
         ordinal = Number(row.dataset.ordinal);
       if (rect.bottom <= edge || rect.top >= viewport.bottom) continue;
-      if (!first || ordinal < first.ordinal) first = { ordinal, offset: rect.top - edge };
+      if (!first || ordinal < first.ordinal) first = { ordinal, offset: rect.top - edge, row };
     }
-    return first;
+    if (!first) return null;
+    const { row, ...point } = first;
+    if (point.offset >= 0) return point;
+    let character = firstCharacterBelow(row, edge);
+    // The line a jump aligned holds the reader's own character, which may sit mid-line: keep it, so layouts do not drift.
+    const pinned = scrollAnchor;
+    if (character !== undefined && pinned?.ordinal === point.ordinal && pinned.character > character) {
+      const line = characterBox(row, character),
+        at = characterBox(row, pinned.character);
+      if (line && at && at.top < line.bottom && line.top < at.bottom && at.bottom > edge) character = pinned.character;
+    }
+    return character ? { ...point, character } : point;
   }
 
   function report() {
     if (disposed || restoring) return;
     const range = visibleRange();
     if (range) {
+      // The last spread of the final chunk ends the book in Pages, as the bottom does in Scroll.
+      const last = chunk();
       setAtEnd(
-        !paged() &&
-          total() > 0 &&
-          passages.has(total() - 1) &&
-          scroll.clientHeight > 0 &&
-          scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 1,
+        paged()
+          ? !!last && total() > 0 && last.last >= total() - 1 && pageIndex() >= pageCount() - 1
+          : total() > 0 &&
+              passages.has(total() - 1) &&
+              scroll.clientHeight > 0 &&
+              scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 1,
       );
       setFirstVisible(range.ordinal);
-      props.onViewChange({ snapshotId: snapshot(), ordinal: range.ordinal, offset: range.offset });
-      if (!suppressed && userScroll) pendingPosition = { snapshotId: snapshot(), ordinal: range.ordinal };
+      props.onViewChange({
+        snapshotId: snapshot(),
+        ordinal: range.ordinal,
+        offset: range.offset,
+        ...(range.character ? { character: range.character } : {}),
+      });
+      if (!suppressed && userScroll)
+        pendingPosition = { snapshotId: snapshot(), ordinal: range.ordinal, character: range.character };
     }
   }
 
@@ -950,7 +1016,9 @@ export function ReaderPane(props: ReaderPaneProps) {
     pendingPosition = null;
     // Position writes must outlive this pane's requests, including an unmount or page hide.
     try {
-      await api.readingPosition(point.snapshotId, point.ordinal);
+      sendingPlace(point.snapshotId, point);
+      const saved = await api.readingPosition(point.snapshotId, point.ordinal);
+      rememberPlace(point.snapshotId, point, saved.position);
     } catch (reason) {
       if (!disposed) setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -960,7 +1028,7 @@ export function ReaderPane(props: ReaderPaneProps) {
     clearTimeout(positionTimer);
     if (suppressed || !userScroll) return;
     const range = visibleRange();
-    if (range) pendingPosition = { snapshotId: snapshot(), ordinal: range.ordinal };
+    if (range) pendingPosition = { snapshotId: snapshot(), ordinal: range.ordinal, character: range.character };
     positionTimer = window.setTimeout(() => {
       positionTimer = 0;
       void savePosition();
@@ -1065,7 +1133,7 @@ export function ReaderPane(props: ReaderPaneProps) {
       if (paged() && back.page) {
         pagedReader.setPageAnchor(back.page);
         await relayoutPages();
-      } else if (!(await jump(back.ordinal, { offset: back.offset }))) return;
+      } else if (!(await jump(back.ordinal, { offset: back.offset, character: back.character }))) return;
       setNoteReturn(null);
       setCursor(null);
       showChrome(false);
@@ -1967,12 +2035,9 @@ export function ReaderPane(props: ReaderPaneProps) {
       const id = initialView.snapshotId ?? target.snapshotId ?? value.source.current_snapshot_id;
       if (!id) throw new Error('No snapshot available.');
       switchSnapshot(id);
-      let ordinal =
-        initialView.ordinal >= 0
-          ? initialView.ordinal
-          : value.position?.snapshot_id === id
-            ? value.position.passage_ordinal
-            : 0;
+      const opening = openingPoint(initialView, id, value.position);
+      if (initialView.ordinal >= 0 && !target.at && !target.citationId) adoptPlace(id, initialView, value.position);
+      let ordinal = opening.ordinal;
       let citation: Citation | undefined;
       await loadPage(ordinal);
       if (target.citationId) {
@@ -1996,11 +2061,15 @@ export function ReaderPane(props: ReaderPaneProps) {
         ordinal = located;
       }
       if (disposed) return;
+      // A face still loading would reflow the pages after the anchor's page was chosen.
+      if (paged() && readerSettings().typeface === 'serif')
+        await document.fonts.load(`${readerSettings().size}px "Piazzolla Variable"`).catch(() => undefined);
+      if (disposed) return;
       await jump(ordinal, {
         offset: target.at || citation || initialView.ordinal < 0 ? 0 : initialView.offset,
-        character: citation?.start.offset,
+        character: citation ? citation.start.offset : target.at ? undefined : opening.character,
         reveal: !!citation,
-        titlePage: ordinal === 0 && initialView.ordinal < 0 && !target.at && !citation,
+        titlePage: ordinal === 0 && initialView.ordinal < 0 && !target.at && !citation && !opening.character,
       });
       if (citation) flashTimer = window.setTimeout(() => setFlash(null), 1500);
       setLoading(false);
@@ -2021,6 +2090,7 @@ export function ReaderPane(props: ReaderPaneProps) {
     clearTimeout(reportTimer);
     clearTimeout(positionTimer);
     clearTimeout(flashTimer);
+    clearTimeout(foundTimer);
     clearTimeout(inkTimer);
     document.removeEventListener('selectionchange', selected);
     document.removeEventListener('keydown', selectionKey, true);
@@ -2062,6 +2132,7 @@ export function ReaderPane(props: ReaderPaneProps) {
     ordinals,
     passages,
     flashId: () => flash()?.id ?? null,
+    found,
     inkId: ink,
     onJumpTo: at => {
       void jumpTo(at);
@@ -2844,10 +2915,17 @@ export function ReaderPane(props: ReaderPaneProps) {
                 onPick={hit => {
                   setPopup(null);
                   const back = hit.snapshot_id === snapshot() ? returnMark() : null;
+                  // Land on the matched words, not just their passage, which can run to pages.
+                  const match = matchRanges(hit.passage.text, hit.snippet_parts)[0];
                   switchSnapshot(hit.snapshot_id);
-                  void jump(hit.passage.ordinal)
+                  void jump(hit.passage.ordinal, { character: match?.start, reveal: true })
                     .then(moved => {
-                      if (moved) offerReturn(back);
+                      if (!moved) return;
+                      offerReturn(back);
+                      if (!match) return;
+                      clearTimeout(foundTimer);
+                      setFound({ passageId: hit.passage.id, ...match });
+                      foundTimer = window.setTimeout(() => setFound(null), 1500);
                     })
                     .catch(reason => {
                       restoring = false;

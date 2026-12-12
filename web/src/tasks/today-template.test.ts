@@ -9,6 +9,7 @@ import {
   parseTodayTemplate,
   readingRowSource,
   readingRowText,
+  readingTally,
   sectionInsertAfter,
   sectionTarget,
   writtenSections,
@@ -53,6 +54,17 @@ describe('Reading rows', () => {
     expect(readingRowSource(`[[${id}|Meditations|Book IV]]`)).toBe(id);
     expect(readingRowSource(`See [[${id}]]`)).toBeUndefined();
     expect(readingRowSource('[[Meditations]]')).toBeUndefined();
+  });
+
+  test('tally counts each source once and standalone captures as entries', () => {
+    const other = '01JC0000000000000000000000';
+    expect(readingTally([])).toBe('');
+    expect(readingTally([`[[${id}|Meditations]]`, `[[${other}|Dune|p. 4]]`])).toBe('2 sources');
+    expect(readingTally([`[[${id}|Meditations]]`, `[[${id}|Meditations|Book IV]]`])).toBe('1 source');
+    expect(readingTally(['Finestra >> Window'])).toBe('1 entry');
+    expect(readingTally(['Finestra >> Window', 'A loose thought', `[[${id}]]`, `[[${id}|Again]]`])).toBe(
+      '1 source · 2 entries',
+    );
   });
 });
 

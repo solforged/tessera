@@ -102,6 +102,12 @@ pub(super) const ROOT: &[Topic] = &[Fields, Types, Pages, Inquiry, Tasks, Librar
 
 /// One changed `blocks` row.
 pub(super) struct BlockChange {
+    /// The parent a changed or deleted row had before the commit, when it
+    /// differs from its parent now.
+    pub(super) previous_parent: Option<String>,
+    /// Whether the row's text held words before and after the commit; `None`
+    /// where the commit left the text alone.
+    pub(super) words: Option<(bool, bool)>,
     pub(super) id: String,
     pub(super) root: Option<bool>,
     pub(super) page_id: Option<String>,
@@ -142,6 +148,9 @@ pub(super) fn classify(
         if block.archived {
             topics.extend(DATA.iter().copied());
             continue;
+        }
+        if counts_toward_highlight(conn, block)? {
+            topics.insert(Library);
         }
         let (root, page_id) = match (block.root, &block.page_id) {
             (Some(root), Some(page)) => (root, Some(page.clone())),
@@ -193,6 +202,38 @@ pub(super) fn classify(
         }
     }
     Ok(())
+}
+
+/// Whether text holds words: not blank by the library's own trim.
+pub(super) fn has_words(text: &str) -> bool {
+    !text.chars().all(|c| c == ' ' || ('\t'..='\r').contains(&c))
+}
+
+/// A highlight is processed once a child holds words, so a child that gains
+/// or loses them, appears, goes or moves is a library change although the
+/// child is an ordinary row. A blank row, or typing that leaves a row with or
+/// without words, reads nothing.
+fn counts_toward_highlight(conn: &Connection, block: &BlockChange) -> Result<bool> {
+    let structural = block.whole || block.deleted || block.moved;
+    let candidate = match block.words {
+        Some((before, after)) if structural => before || after,
+        Some((before, after)) => before != after,
+        None => structural,
+    };
+    if !candidate {
+        return Ok(false);
+    }
+    let (cited, words): (bool, bool) = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM citations WHERE active = 1 AND block_id IN
+                        (?2, (SELECT parent_id FROM blocks WHERE id = ?1))),
+                    COALESCE((SELECT TRIM(text, char(9) || char(10) || char(11) || char(12) || char(13) || ' ') <> ''
+                              FROM blocks WHERE id = ?1), 0)",
+        )?
+        .query_row(params![block.id, block.previous_parent], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    Ok(cited && (block.words.is_some() || words))
 }
 
 #[cfg(test)]
@@ -322,5 +363,187 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A highlight over a one-passage source, with its page.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn highlight(workshop: &mut Workshop, quote: &str, page: &str) {
+        use crate::library::*;
+        let document = ExtractedDocument {
+            format: SourceFormat::Epub,
+            media_type: "application/epub+zip".into(),
+            metadata: ExtractedMetadata {
+                title: Some("Evidence".into()),
+                ..Default::default()
+            },
+            toc: vec![],
+            passages: vec![ExtractedPassage {
+                kind: PassageKind::Paragraph,
+                level: None,
+                text: "First evidence".into(),
+                locator: "chapter#first".into(),
+                anchor: Some("first".into()),
+                resource: None,
+                marks: vec![],
+            }],
+            resources: vec![],
+        };
+        let hash = workshop.put_object(b"topics").unwrap();
+        let snapshot = workshop.stage_snapshot(&document, &hash, &[]).unwrap().id;
+        let plan = workshop
+            .plan_ingest(&snapshot, None, Some("evidence.epub"))
+            .unwrap();
+        let source = plan.source_id.clone();
+        workshop
+            .apply(&Batch {
+                actor: Actor::Person,
+                reason: None,
+                idempotency_key: None,
+                operations: plan.operations,
+            })
+            .unwrap();
+        let passage = workshop.passages(&snapshot, 0, 10).unwrap().passages[0]
+            .id
+            .clone();
+        let point = |offset| PassagePoint {
+            passage_id: passage.clone(),
+            offset,
+        };
+        workshop
+            .apply(&Batch {
+                actor: Actor::Person,
+                reason: None,
+                idempotency_key: None,
+                operations: vec![
+                    Operation::CreatePage {
+                        id: page.into(),
+                        title: "Elsewhere".into(),
+                    },
+                    Operation::Insert {
+                        id: quote.into(),
+                        parent_id: source,
+                        after: None,
+                        text: "quote".into(),
+                        heading: None,
+                    },
+                ],
+            })
+            .unwrap();
+        workshop
+            .apply(&Batch {
+                actor: Actor::Person,
+                reason: None,
+                idempotency_key: None,
+                operations: vec![Operation::Cite {
+                    id: quote.into(),
+                    base_revision: workshop.block(quote).unwrap().revision,
+                    citation_id: ulid::Ulid::from(99_u128).to_string(),
+                    snapshot_id: snapshot,
+                    color: None,
+                    start: point(0),
+                    end: point(5),
+                }],
+            })
+            .unwrap();
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[test]
+    fn fallback_watch_matches_session_watch_for_notes_under_a_highlight() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workshop = Workshop::open(dir.path()).unwrap();
+        let quote = ulid::Ulid::from(1_u128).to_string();
+        let page = ulid::Ulid::from(2_u128).to_string();
+        let note = ulid::Ulid::from(3_u128).to_string();
+        let plain = ulid::Ulid::from(4_u128).to_string();
+        highlight(&mut workshop, &quote, &page);
+        let revision = |workshop: &Workshop, id: &str| workshop.block(id).unwrap().revision;
+        let check =
+            |workshop: &mut Workshop, label: &str, operations: Vec<Operation>, library: bool| {
+                let batch = Batch {
+                    actor: Actor::Person,
+                    reason: None,
+                    idempotency_key: None,
+                    operations,
+                };
+                let fallback = fallback::watch(&workshop.conn, &batch).unwrap();
+                let committed = workshop.apply(&batch).unwrap();
+                let fallback_topics = fallback.finish(&workshop.conn, false).unwrap();
+                assert_eq!(
+                    Some(&fallback_topics),
+                    committed.topics.as_ref(),
+                    "{label}: fallback and session topics differ"
+                );
+                assert_eq!(
+                    fallback_topics.contains(&Topic::Library),
+                    library,
+                    "{label}: {fallback_topics:?}"
+                );
+                committed
+            };
+        let insert = |id: &str, parent: &str, text: &str| Operation::Insert {
+            id: id.into(),
+            parent_id: parent.into(),
+            after: None,
+            text: text.into(),
+            heading: None,
+        };
+        let text = |workshop: &Workshop, id: &str, text: &str| Operation::EditText {
+            id: id.into(),
+            base_revision: revision(workshop, id),
+            text: text.into(),
+        };
+        check(
+            &mut workshop,
+            "blank note",
+            vec![insert(&note, &quote, "")],
+            false,
+        );
+        check(
+            &mut workshop,
+            "blank row elsewhere",
+            vec![insert(&plain, &page, "")],
+            false,
+        );
+        let edit = text(&workshop, &plain, "plain words");
+        check(&mut workshop, "words elsewhere", vec![edit], false);
+        let edit = text(&workshop, &note, "first words");
+        check(&mut workshop, "first words", vec![edit], true);
+        let edit = text(&workshop, &note, "first words and more");
+        check(&mut workshop, "more words", vec![edit], false);
+        let edit = text(&workshop, &note, " ");
+        check(&mut workshop, "words cleared", vec![edit], true);
+        let edit = text(&workshop, &note, "again");
+        check(&mut workshop, "words again", vec![edit], true);
+        let away = Operation::Move {
+            id: note.clone(),
+            base_revision: revision(&workshop, &note),
+            parent_id: page.clone(),
+            after: None,
+        };
+        check(&mut workshop, "moved away", vec![away], true);
+        let back = Operation::Move {
+            id: note.clone(),
+            base_revision: revision(&workshop, &note),
+            parent_id: quote.clone(),
+            after: None,
+        };
+        check(&mut workshop, "moved back", vec![back], true);
+        let delete = Operation::Delete {
+            id: note.clone(),
+            base_revision: revision(&workshop, &note),
+        };
+        let deleted = check(&mut workshop, "deleted", vec![delete], true);
+        let restore = Operation::Restore {
+            id: note.clone(),
+            deletion_id: deleted.deletions[0].clone(),
+            revision: deleted
+                .revisions
+                .iter()
+                .find(|r| r.id == note)
+                .unwrap()
+                .revision,
+        };
+        check(&mut workshop, "restored", vec![restore], true);
     }
 }

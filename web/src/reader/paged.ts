@@ -42,6 +42,44 @@ export function pageChunk(sections: readonly PlacedSection[], total: number, ord
   return { first: from, last: Math.min(end, from + CHUNK_LIMIT) - 1 };
 }
 
+/** A box or its edge may sit a little left of its column's start (rounding, hanging punctuation); this much still counts as inside it. The gap between columns is wider. */
+const COLUMN_SLACK = 8;
+
+/** The column a point `x` from the flow's left edge lies in; columns start `stride` apart, a column's width and the gap after it. */
+export function columnAt(x: number, stride: number): number {
+  return Math.max(0, Math.floor((x + COLUMN_SLACK) / stride));
+}
+
+/** The edges of one piece of a box, as `getClientRects` gives them: a box is drawn once in every column it runs through. */
+export interface BoxFragment {
+  right: number;
+  width: number;
+  height: number;
+}
+
+/** The last column a box is drawn in, `origin` being the flow's left edge, or -1 for a box that draws nothing: hidden, or without height. */
+export function boxColumn(fragments: Iterable<BoxFragment>, origin: number, stride: number): number {
+  let last = -1;
+  for (const { right, width, height } of fragments)
+    if (width && height) last = Math.max(last, columnAt(right - origin, stride));
+  return last;
+}
+
+/** The page showing `column`, `columns` to a page. */
+export function pageOfColumn(column: number, columns: number): number {
+  return Math.floor(column / columns);
+}
+
+/** The pages the text takes when it ends in column `last`: an unused column past it is no page, and an odd last column keeps one, its second column empty. */
+export function pagesFor(last: number, columns: number): number {
+  return pageOfColumn(last, columns) + 1;
+}
+
+/** The far edge of the last of `count` pages, pages `stride` apart and `width` wide: what the frame must reach to turn to that page's own offset. The layout stops at the last column drawn, a column short of it when that one is odd. */
+export function pagesEnd(count: number, stride: number, width: number): number {
+  return (count - 1) * stride + width;
+}
+
 /** Reading speed for time-left estimates: 250 words a minute at about six characters a word, spaces included. */
 export const CHARACTERS_PER_MINUTE = 1500;
 

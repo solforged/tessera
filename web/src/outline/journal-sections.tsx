@@ -4,7 +4,14 @@ import { CaptureField } from '../capture/CaptureField';
 import type { WorkshopClient, PageDocument } from '../document/contract';
 import { isPhone } from '../ui/viewport';
 import { isFinished } from '../tasks/task-labels';
-import { captureSection, isWritten, readingRowSource, sectionTarget, writtenSections } from '../tasks/today-template';
+import {
+  captureSection,
+  isWritten,
+  readingRowSource,
+  readingTally,
+  sectionTarget,
+  writtenSections,
+} from '../tasks/today-template';
 import type { TodaySection } from '../tasks/today-template';
 import { foldName } from './names';
 import { Button } from '../ui/Button';
@@ -176,8 +183,7 @@ function sectionCount(doc: PageDocument, section: TodaySection, children: readon
     const open = children.filter(id => unfiled(doc, id)).length;
     return children.length ? `${children.length} · ${open} to file` : '';
   }
-  if (section.id === 'reading')
-    return children.length ? `${children.length} source${children.length === 1 ? '' : 's'}` : '';
+  if (section.id === 'reading') return readingTally(children.map(id => doc.block(id)?.text ?? ''));
   return children.length ? String(children.length) : '';
 }
 

@@ -15,10 +15,14 @@ export function deskQuery(question?: string): Query {
     source: 'questions',
     layout: 'desk',
     group: { key: '@program' },
-    filters: [
-      { field: '@state', op: 'is_not', value: 'parked' },
-      { field: '@state', op: 'is_not', value: 'answered' },
-    ],
+    // A desk opened on one question lists it in any state, so answering or parking it keeps the selection and its
+    // perspectives. Only a generic desk narrows to the questions still in play.
+    filters: question
+      ? []
+      : [
+          { field: '@state', op: 'is_not', value: 'parked' },
+          { field: '@state', op: 'is_not', value: 'answered' },
+        ],
     desk: {
       positions: {
         ...typeQuery(null),

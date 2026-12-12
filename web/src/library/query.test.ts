@@ -12,6 +12,8 @@ import {
   keepRows,
   libraryQuery,
   nextUnprocessedHighlight,
+  highlightQueuePlace,
+  restoredHighlight,
   recentJobs,
   retryTime,
   selectSources,
@@ -364,6 +366,25 @@ test('a highlighted heading supplies its own chapter label without suppressing o
   expect(highlightChapterHeading({ title: 'Acknowledgments', rows: [row('Acknowledgments', 1)] })).toBeNull();
   expect(highlightChapterHeading({ title: 'Acknowledgments', rows: [row('Acknowledgments', null)] })).toBeNull();
   expect(highlightChapterHeading({ title: 'Chapter 1', rows: [row('Another heading', 2)] })).toBe('Chapter 1');
+});
+
+test('a returning queue keeps its citation, else the row that took its index, else the first', () => {
+  const rows = ['a', 'b', 'c'].map(id => ({ citation: { id } })) as HighlightRow[];
+  const place = { citationId: 'b', index: 1 };
+  expect(restoredHighlight(rows, 'b', place)).toBe('b');
+  expect(restoredHighlight([rows[0]!, rows[2]!], 'b', place)).toBe('c');
+  expect(restoredHighlight([rows[0]!], 'b', place)).toBe('a');
+  expect(restoredHighlight([rows[0]!, rows[2]!], 'z', place)).toBe('a');
+  expect(restoredHighlight(rows, 'gone')).toBe('a');
+  expect(restoredHighlight([], 'b', place)).toBeNull();
+});
+
+test('the remembered place never names a citation the queue no longer holds', () => {
+  const rows = ['a', 'b'].map(id => ({ citation: { id } })) as HighlightRow[];
+  const scope = { source: 'meditations', chapter: 'The Fourth Book' };
+  expect(highlightQueuePlace(scope, rows, 'b')).toEqual({ ...scope, citationId: 'b', index: 1 });
+  expect(highlightQueuePlace(scope, rows, 'processed')).toBeUndefined();
+  expect(highlightQueuePlace(scope, [], null)).toEqual({ ...scope, citationId: null, index: 0 });
 });
 
 test('marking a highlight advances past processed items and wraps without selecting itself', () => {

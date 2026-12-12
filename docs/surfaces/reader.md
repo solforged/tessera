@@ -156,9 +156,10 @@ Their running-head passages are not drawn.
 ## Reader settings
 
 Reader settings are a device preference shared by every reader pane. Saved
-choices are preserved. Changing a setting keeps the first visible passage in
-place. Switching from Pages to Scroll keeps the first visible character,
-including within a long passage.
+choices are preserved. Switching between Pages and Scroll keeps the same
+words in view, even when a single paragraph fills several pages. Reopening the
+book on the same device returns to those words. Other devices resume at the
+saved passage.
 
 On touch, settings open as a bottom sheet titled Appearance: Layout and Typeface
 as segments, Size as a stepper with the sample line, Line spacing as segments
@@ -264,7 +265,7 @@ results from the previous search.
 
 Search matches arrive as structured text parts. Literal source brackets,
 including footnote references, stay intact and are not mistaken for match
-markers.
+markers. Choosing a result brings the matching words into view and flashes them.
 
 ## Progress
 

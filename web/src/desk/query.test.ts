@@ -40,6 +40,35 @@ test('desk edits and linking preserve the other columns and copy nested recipes'
   expect(removeQueryField(next, 'gist').desk!.positions.filters).toEqual(query.desk!.positions.filters);
 });
 
+test('a desk opened on one question lists it in any state, unlike the generic desk', () => {
+  const states = ['active', 'recurrent', 'parked', 'answered'];
+  const targeted = deskQuery('question');
+  const listed = [deskQuery(), targeted].map(query =>
+    states.filter(state => !query.filters.some(f => f.field === '@state' && f.op === 'is_not' && f.value === state)),
+  );
+  expect(listed).toEqual([['active', 'recurrent'], states]);
+  // Whatever its state, the question is the selection and its perspectives are what the next column loads.
+  expect(initialSelection(targeted)).toEqual({ question: 'question', position: null, source: null, column: 0 });
+  expect(columnQuery(targeted, 1).filters).toEqual([{ field: '@question', op: 'is', value: 'question' }]);
+  expect(initialSelection(deskQuery()).question).toBeNull();
+});
+
+test('editing one desk query never changes the defaults later desks start from', () => {
+  const generic = deskQuery();
+  generic.filters.pop();
+  generic.filters[0]!.value = 'active';
+  const targeted = deskQuery('question');
+  targeted.filters.push({ field: '@state', op: 'is_not', value: 'parked' });
+  targeted.desk!.positions.filters[0]!.value = 'other';
+  expect(deskQuery().filters).toEqual([
+    { field: '@state', op: 'is_not', value: 'parked' },
+    { field: '@state', op: 'is_not', value: 'answered' },
+  ]);
+  expect(deskQuery().desk!.positions.filters).toEqual([]);
+  expect(deskQuery('another').filters).toEqual([]);
+  expect(deskQuery('another').desk!.positions.filters).toEqual([{ field: '@question', op: 'is', value: 'another' }]);
+});
+
 test('replaying desk links follows the saved holder and returns to a reachable step', () => {
   const desk = deskQuery('question');
   const holder = (id: string) => updateColumn(desk, 2, linkedQuery(columnQuery(desk, 2), '@cited_in', id));

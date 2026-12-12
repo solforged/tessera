@@ -59,10 +59,11 @@ export async function changeRevisit(
     note: capabilities.note ?? workingNote(),
     question: capabilities.question?.state ?? null,
   };
+  const summary = action === 'resolve' && capabilities.question ? 'Cleared the revisit date' : revisitSummaries[action];
   let eventId = action === 'revisited' || action === 'keep_recurrent' ? ulid() : null;
   const result = await workshop.commit(
     [{ op: 'revisit', id, base_revision: block.revision, action, next_on: nextOn, event_id: eventId }],
-    revisitSummaries[action],
+    summary,
     [block.page_id],
   );
   let revision = result.revisions.find(value => value.id === id)?.revision;
@@ -83,7 +84,7 @@ export async function changeRevisit(
           ? { op: 'revisit', id, base_revision: revision!, action, next_on: nextOn, event_id: nextEventId }
           : { op: 'restore_revisit', id, base_revision: revision!, state, event_id: eventId },
       ],
-      `${forward ? 'Redid' : 'Undid'}: ${revisitSummaries[action]}`,
+      `${forward ? 'Redid' : 'Undid'}: ${summary}`,
       [block.page_id],
     );
     revision = committed.revisions.find(value => value.id === id)?.revision ?? revision;

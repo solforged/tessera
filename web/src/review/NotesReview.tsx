@@ -263,7 +263,7 @@ export function NotesReview(props: RevisitsPaneProps) {
                   void act(row(), 'resolve', null).catch(() => {});
                 })}
               >
-                Resolve
+                {row().question_status ? 'Clear revisit' : 'Resolve'}
               </Button>
               <Show when={row().question_status}>
                 <Button

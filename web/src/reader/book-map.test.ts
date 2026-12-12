@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { bookChapters, chapterAt } from './book-map';
+import { bookChapters, chapterAt, chapterPlace, chapterShare } from './book-map';
 
 const entry = (title: string, level: number, start?: number) => ({
   title,
@@ -59,6 +59,40 @@ describe('bookChapters', () => {
   test('is one stretch when no level repeats, and empty for an empty text', () => {
     expect(bookChapters([entry('Only', 1, 0)], 500)).toEqual([{ title: '', start: 0, end: 500 }]);
     expect(bookChapters([entry('A', 1, 0), entry('B', 1, 10)], 0)).toEqual([]);
+  });
+});
+
+describe('chapterPlace', () => {
+  const chapters = [
+    { title: '', start: 0, end: 100 },
+    { title: 'A', start: 100, end: 100 },
+    { title: 'B', start: 100, end: 300 },
+    { title: 'C', start: 400, end: 500 },
+  ];
+
+  test('puts an offset in its own chapter by share, a boundary in the chapter that starts there, and skips empty ones', () => {
+    expect(chapterPlace(chapters, 50)).toEqual({ index: 0, share: 0.5 });
+    expect(chapterPlace(chapters, 100)).toEqual({ index: 2, share: 0 });
+    expect(chapterPlace(chapters, 200)).toEqual({ index: 2, share: 0.5 });
+  });
+
+  test('puts an offset in a gap at the start of the next chapter, and one before or past the text at either end', () => {
+    expect(chapterPlace(chapters, 350)).toEqual({ index: 3, share: 0 });
+    expect(chapterPlace(chapters, -5)).toEqual({ index: 0, share: 0 });
+    expect(chapterPlace(chapters, 500)).toEqual({ index: 3, share: 1 });
+    expect(chapterPlace(chapters, 900)).toEqual({ index: 3, share: 1 });
+  });
+
+  test('is null for an empty map, and never NaN for an unplaced offset', () => {
+    expect(chapterPlace([], 5)).toBeNull();
+    expect(chapterPlace(chapters, Number.NaN)?.share).toBe(0);
+  });
+
+  test('chapterShare fills earlier chapters and leaves later ones empty, empty chapters flipping at their offset', () => {
+    expect(chapterShare(chapters[0]!, 250)).toBe(1);
+    expect(chapterShare(chapters[3]!, 250)).toBe(0);
+    expect(chapterShare(chapters[1]!, 99)).toBe(0);
+    expect(chapterShare(chapters[1]!, 100)).toBe(1);
   });
 });
 

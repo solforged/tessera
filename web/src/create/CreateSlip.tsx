@@ -34,7 +34,7 @@ import { CardComposerBody, type CardComposerBodyProps } from '../review/CardComp
 import { AddSourceBody, type AddDraft } from '../library/AddSheet';
 import { PageDraft } from './PageDraft';
 import { blankDraftFields, draftInto, draftKind, hasDraftFields, webAddress, type DraftFieldsState } from './draft';
-import type { CreateInto, CreateKind, CreateRequest } from './request';
+import type { CreatedNote, CreateInto, CreateKind, CreateRequest } from './request';
 import { kindNoun } from './kinds';
 import { CapturedToday, LinkPreview, ReadingUnder, shortTitle, underText } from './SlipParts';
 import { titledLink } from './today-journal';
@@ -54,7 +54,7 @@ export interface CreateSlipProps {
   anchor?: PopupAnchor;
   onDismiss(): void;
   onOpen(target: OpenTarget, beside: boolean): void;
-  onCreated?(pageId: string): void;
+  onCreated?(note: CreatedNote): void;
   onNotice?(notice: CreateNotice): void;
   defaultBeside?: boolean;
   /** Whether the slip holds typed text, so the shell can keep it over a blank capture request. */

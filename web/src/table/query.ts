@@ -118,6 +118,18 @@ export function noteTableQuery(query: Query, original?: Query): Query {
   return next;
 }
 
+/** `shown` is a loaded row; `beyond` may be on a page not loaded yet; `filtered` is absent from every row the query returns. */
+export type NewRowPlacement = 'shown' | 'beyond' | 'filtered';
+
+export function newRowPlacement(
+  rows: readonly { block: { block: { id: string } } }[],
+  total: number,
+  id: string,
+): NewRowPlacement {
+  if (rows.some(row => row.block.block.id === id)) return 'shown';
+  return rows.length < total ? 'beyond' : 'filtered';
+}
+
 /** A saved recipe can refresh an untouched pane, but never replace a draft carried between modes. */
 export function refreshedQuery(current: Query, previous: Query | undefined, next: Query): Query | undefined {
   return (!previous || queriesEqual(current, previous)) && !queriesEqual(current, next) ? next : undefined;

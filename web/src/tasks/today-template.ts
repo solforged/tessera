@@ -7,6 +7,7 @@ export {
   parseTodayTemplate,
   readingRowSource,
   readingRowText,
+  readingTally,
   section,
   sectionInsertAfter,
   sectionRoles,

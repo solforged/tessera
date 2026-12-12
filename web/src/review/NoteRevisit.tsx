@@ -13,6 +13,7 @@ export function NoteRevisit(props: { id: string; workshop: WorkshopClient }) {
   const [note, setNote] = createSignal<NoteState>(workingNote());
   const [date, setDate] = createSignal<string | null>(null);
   const [changed, setChanged] = createSignal(false);
+  const [question, setQuestion] = createSignal(false);
   const [menu, setMenu] = createSignal<HTMLElement>();
   const [picker, setPicker] = createSignal<HTMLElement>();
   const [busy, setBusy] = createSignal(false);
@@ -40,6 +41,7 @@ export function NoteRevisit(props: { id: string; workshop: WorkshopClient }) {
         setError('');
         setNote(value.note ?? workingNote());
         setChanged(value.note_changed ?? false);
+        setQuestion(!!value.question);
         setDate(value.question ? value.question.state.review_on : (value.note?.revisit_on ?? null));
       },
       reason => {
@@ -120,12 +122,25 @@ export function NoteRevisit(props: { id: string; workshop: WorkshopClient }) {
             onDismiss={() => setMenu(undefined)}
             items={[
               { label: 'Set revisit date…', action: () => setPicker(anchor) },
-              {
-                label: note().resolved_at ? 'Reopen' : 'Resolve',
-                action: () => {
-                  void change(note().resolved_at ? 'reopen' : 'resolve', null).catch(() => {});
-                },
-              },
+              ...(question()
+                ? date()
+                  ? [
+                      {
+                        label: 'Clear revisit',
+                        action: () => {
+                          void change('resolve', null).catch(() => {});
+                        },
+                      },
+                    ]
+                  : []
+                : [
+                    {
+                      label: note().resolved_at ? 'Reopen' : 'Resolve',
+                      action: () => {
+                        void change(note().resolved_at ? 'reopen' : 'resolve', null).catch(() => {});
+                      },
+                    },
+                  ]),
             ]}
           />
         )}

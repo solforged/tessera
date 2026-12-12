@@ -59,6 +59,27 @@ export function bookChapters(toc: readonly TocEntry[], length: number): Chapter[
   return chapters;
 }
 
+/** How far through `chapter` offset `at` is, 0 to 1; an empty chapter is 0 until `at` reaches it, then 1. */
+export function chapterShare(chapter: Chapter, at: number): number {
+  const span = chapter.end - chapter.start;
+  const share = span > 0 ? (at - chapter.start) / span : at >= chapter.end ? 1 : 0;
+  return share > 0 ? Math.min(1, share) : 0;
+}
+
+/**
+ * Where offset `at` sits on the map: the first chapter that has text and ends after it, and how far through that
+ * chapter it is. An offset on a boundary belongs to the chapter that starts there, one in a gap between chapters or
+ * before the first sits at the start of the next, and one at or past the end sits at the end of the last. Fill, tick
+ * and dots all read their place from here so they share one geometry however the segments are laid out. `null` for
+ * a map with no chapters.
+ */
+export function chapterPlace(chapters: readonly Chapter[], at: number): { index: number; share: number } | null {
+  if (!chapters.length) return null;
+  const found = chapters.findIndex(chapter => chapter.end > chapter.start && at < chapter.end);
+  const index = found >= 0 ? found : chapters.length - 1;
+  return { index, share: chapterShare(chapters[index]!, at) };
+}
+
 /** The chapter holding character offset `at`, with its index; the last chapter holds the very end. */
 export function chapterAt(chapters: readonly Chapter[], at: number): { chapter: Chapter; index: number } | null {
   const index = chapters.findIndex(chapter => at >= chapter.start && at < chapter.end);

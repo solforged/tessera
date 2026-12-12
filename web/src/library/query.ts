@@ -8,7 +8,7 @@ import type {
   ReadingState,
   SourceFormat,
 } from '../api/types';
-import type { LibraryGroup, LibraryViewState } from '../core/contract';
+import type { HighlightPlace, LibraryGroup, LibraryViewState } from '../core/contract';
 import { formatSourceValue } from '../outline/source';
 import type { HighlightSection } from './highlights';
 import { referenceValue } from '../outline/names';
@@ -240,6 +240,43 @@ export function nextUnprocessedHighlight(rows: readonly HighlightRow[], id: stri
     if (!row.processed && row.citation.id !== id) return row.citation.id;
   }
   return null;
+}
+
+/**
+ * The citation a returning queue selects: the one in hand, else (only while the selection is still the remembered
+ * citation) the row now at the index it held, else the first.
+ */
+export function restoredHighlight(
+  rows: readonly HighlightRow[],
+  id: string | null,
+  place?: Pick<HighlightPlace, 'citationId' | 'index'>,
+): string | null {
+  const kept = rows.find(row => row.citation.id === id);
+  const taken = place && place.citationId === id ? rows[place.index] : undefined;
+  return (kept ?? taken ?? rows[0])?.citation.id ?? null;
+}
+
+/** The queue's place to remember, or undefined while its selection names a citation the queue no longer holds. */
+export function highlightQueuePlace(
+  scope: Pick<HighlightPlace, 'source' | 'chapter'>,
+  rows: readonly HighlightRow[],
+  id: string | null,
+): HighlightPlace | undefined {
+  const index = rows.findIndex(row => row.citation.id === id);
+  if (id !== null && index < 0) return undefined;
+  return { source: scope.source, chapter: scope.chapter, citationId: id, index: Math.max(index, 0) };
+}
+
+export function sameHighlightPlace(a: HighlightPlace | undefined, b: HighlightPlace | undefined): boolean {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.source === b.source &&
+      a.chapter === b.chapter &&
+      a.citationId === b.citationId &&
+      a.index === b.index)
+  );
 }
 
 export function recentJobs(jobs: readonly IngestJob[], now: number): IngestJob[] {

@@ -5,7 +5,7 @@ import { pendingCaretInput } from '../ui/pending-caret';
 import { besideKey, opensBeside } from '../core/beside';
 import type { OpenTarget } from '../core/contract';
 import { Button } from '../ui/Button';
-import type { CreateKind } from './request';
+import type { CreatedNote, CreateKind } from './request';
 import { DraftFields } from './DraftFields';
 import { createPageDraft, type DraftFieldsState } from './draft';
 import { foldName } from '../outline/names';
@@ -40,7 +40,7 @@ export function PageDraft(props: {
   onFieldsChange(fields: DraftFieldsState): void;
   onBusyChange(busy: boolean): void;
   onDismiss(): void;
-  onCreated?(pageId: string): void;
+  onCreated?(note: CreatedNote): void;
   onOpen(target: OpenTarget, beside: boolean): void;
   onAdded(): void;
   status: string;
@@ -124,7 +124,7 @@ export function PageDraft(props: {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const pending = pendingCaretInput.prepare();
     try {
-      const { pageId, caretId, caretOffset, created } = await createPageDraft(props.workshop, {
+      const { pageId, caretId, caretOffset, note } = await createPageDraft(props.workshop, {
         kind: props.kind,
         noteKind: props.noteKind,
         text,
@@ -132,7 +132,7 @@ export function PageDraft(props: {
         fields: props.fields,
       });
       props.onAdded();
-      if (created) props.onCreated?.(pageId);
+      if (note) props.onCreated?.(note);
       if (again) {
         pending();
         queueMicrotask(() => {

@@ -14,6 +14,7 @@ import { isFrontMatter, sectionName } from './openings';
 import type { Opening } from './openings';
 import { timeLeft } from './paged';
 import { PassageText } from './PassageText';
+import type { FoundRange } from './passages';
 
 export interface ReaderPassageView {
   api: ApiClient;
@@ -38,6 +39,7 @@ export interface ReaderPassageView {
   ordinals: Map<string, number>;
   passages: Map<number, Passage>;
   flashId: () => string | null;
+  found: Accessor<FoundRange | null>;
   inkId: Accessor<string | null>;
   onJumpTo(at: string): void;
   onNote(at: string, anchor: HTMLElement): void;
@@ -199,6 +201,7 @@ export function ReaderPassageContent(props: { view: ReaderPassageView; ordinal: 
                     return props.view.ordinals;
                   })()}
                   flashId={props.view.flashId()}
+                  found={props.view.found()}
                   inkId={props.view.inkId()}
                   onLocate={props.view.onJumpTo}
                   onNote={props.view.onNote}

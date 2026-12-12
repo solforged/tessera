@@ -41,4 +41,26 @@ export function verdictAssessments(
   return { shown, earlier: assessments.filter(block => block !== shown) };
 }
 
+/** An assessment and the arguments authored beneath it; a nested question, assessment or perspective is its own. */
+export function answerRows(doc: PageDocument, id: string): string[] {
+  const rows = [id];
+  const visit = (parent: string) => {
+    for (const child of doc.outline.children(parent)) {
+      const block = doc.block(child);
+      if (doc.isArchived(child) || block?.question || block?.assessment || block?.position) continue;
+      rows.push(child);
+      visit(child);
+    }
+  };
+  visit(id);
+  return rows;
+}
+
+/** The fold hiding this row, when it is (or lies under) an earlier answer of the page's own question. */
+export function hiddenAnswerKey(doc: PageDocument, id: string): string | undefined {
+  if (!doc.root()?.question) return undefined;
+  const { earlier } = verdictAssessments(doc, doc.pageId);
+  return earlier.some(block => answerRows(doc, block.id).includes(id)) ? earlierKey(doc.pageId) : undefined;
+}
+
 export const earlierKey = (questionId: string) => `${questionId}:earlier`;

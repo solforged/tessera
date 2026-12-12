@@ -845,18 +845,20 @@ export function OutlineHeader(props: {
         <Show when={!props.branches.error}>
           <QuestionBranches rows={props.branches() ?? []} workshop={props.workshop} onOpen={props.onOpen} />
         </Show>
-        <AssessmentJournal
-          questionId={props.pageId}
-          doc={props.doc}
-          workshop={props.workshop}
-          onOpen={props.onOpen}
-          onWrite={() =>
-            props.apply(
-              { kind: 'writeAssessment', parentId: props.pageId, assessedOn: props.workshop.todayDate() },
-              true,
-            )
-          }
-        />
+        <Show when={!props.reading}>
+          <AssessmentJournal
+            questionId={props.pageId}
+            doc={props.doc}
+            workshop={props.workshop}
+            onOpen={props.onOpen}
+            onWrite={() =>
+              props.apply(
+                { kind: 'writeAssessment', parentId: props.pageId, assessedOn: props.workshop.todayDate() },
+                true,
+              )
+            }
+          />
+        </Show>
       </Show>
     </>
   );
