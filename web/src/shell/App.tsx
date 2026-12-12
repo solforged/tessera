@@ -2336,7 +2336,7 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
                         besideReason={besideReason(pane)}
                         renderDirectory={() => renderNavigation(() => pane, true)}
                         onActivate={() => setActive(pane)}
-                        onOpen={(target, beside) => open(target, beside, pane)}
+                        onOpen={(target, beside, restore) => open(target, beside, pane, restore)}
                         onPageBeside={() => openPageBeside(pane)}
                         onViewChange={view => changeView(pane, view)}
                         onTargetChange={target => changeTarget(pane, target)}

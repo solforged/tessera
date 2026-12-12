@@ -17,9 +17,16 @@ import type { Token } from '../document/text-tokens';
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
+/** Probe the last unit of a code point so a break lookup never ends between its surrogates. */
+export function graphemeAt(text: string, offset: number) {
+  const index = (text.codePointAt(offset) ?? 0) > 0xffff ? offset + 1 : offset;
+  return graphemes.segment(text).containing(index);
+}
+
 /** Keep UTF-16 editor positions on extended-grapheme boundaries, including Indic conjuncts. */
 export function graphemeBoundary(text: string, offset: number, forward: boolean): number {
-  const segment = graphemes.segment(text).containing(offset);
+  if (offset === 0 || offset === text.length) return offset;
+  const segment = graphemeAt(text, offset);
   return !segment || segment.index === offset
     ? offset
     : forward
@@ -33,10 +40,12 @@ export const graphemeSelection = EditorState.transactionFilter.of(transaction =>
   const text = transaction.state.doc.toString();
   const ranges = transaction.selection.ranges.map((range, index) => {
     const previous = transaction.startState.selection.ranges[index] ?? transaction.startState.selection.main;
+    // Reversing Shift through a cluster should shrink the selection, not snap it open again.
+    const stepping = transaction.isUserEvent('select.keyboard') && range.anchor === previous.anchor;
     const head = graphemeBoundary(
       text,
       range.head,
-      range.empty ? range.head >= previous.head : range.head > range.anchor,
+      range.empty || stepping ? range.head >= previous.head : range.head > range.anchor,
     );
     const anchor = range.empty ? head : graphemeBoundary(text, range.anchor, range.anchor > range.head);
     return EditorSelection.range(anchor, head, range.goalColumn, range.bidiLevel ?? undefined, range.assoc);

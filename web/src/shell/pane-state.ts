@@ -75,7 +75,8 @@ export function snapshotView(view: PaneView): PaneView {
     };
   if ('ordinal' in view) return { ...view };
   if ('revisitId' in view) return { ...view };
-  if ('noteQuery' in view) return { ...view, noteQuery: view.noteQuery ? copyQuery(view.noteQuery) : undefined };
+  if ('noteQuery' in view || 'filing' in view)
+    return { ...view, noteQuery: view.noteQuery ? copyQuery(view.noteQuery) : undefined };
   return 'query' in view
     ? { ...view, query: copyQuery(view.query), hiddenFields: view.hiddenFields ? [...view.hiddenFields] : undefined }
     : 'zoom' in view

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { openDB } from 'idb';
 import { ulid } from 'ulid';
 import { createApi } from '../api/client';
+import { readingRowText, sectionTarget } from '../model/today-template';
 import { freePort, startService, type WorkshopService } from '../testing/service';
 import type {
   Batch,
@@ -40,6 +41,7 @@ import { ensureField } from '../outline/source-fields';
 import { changeRevisit } from '../review/revisits';
 import { TaskSourceHistory } from '../tasks/source-history';
 import { plainText } from '../outline/names';
+import { linkBlockTitles } from '../outline/link-titles';
 
 const port = freePort();
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -496,6 +498,46 @@ describe('real workshop operations and recovery', () => {
     expect((await api.capabilities(empty)).question).toBeNull();
   });
 
+  test('Reading receipt undo removes only the source row it created, while unchanged and unused', async () => {
+    const instance = await client();
+    const title = `Reading source ${++serial}`;
+    const source = await instance.createPage(title);
+    const section = {
+      ...sectionTarget(instance.todayTemplate(), 'reading')!,
+      under: { id: source, text: readingRowText(source, title) },
+    };
+    const capture = async (text: string) => {
+      const receipt = await instance.appendCapture(text, null, [], { section });
+      return (await receipt.delivered)!;
+    };
+
+    const first = await capture('First note');
+    const row = (await api.block(first.blockId)).parent_id!;
+    const heading = (await api.block(row)).parent_id!;
+    await first.undo();
+    const remaining = (await api.page(first.pageId)).rows.map(({ block }) => block.id);
+    expect(remaining).not.toContain(first.blockId);
+    expect(remaining).not.toContain(row);
+    expect(remaining).toContain(heading);
+    expect((await api.block(source)).text).toBe(title);
+
+    const edited = await capture('Under a changed row');
+    const changed = await api.block((await api.block(edited.blockId)).parent_id!);
+    await instance.commit([{ op: 'edit_text', id: changed.id, base_revision: changed.revision, text: 'Keep this' }]);
+    await edited.undo();
+    expect((await api.block(changed.id)).text).toBe('Keep this');
+
+    const earlier = await capture('Earlier note');
+    const shared = (await api.block(earlier.blockId)).parent_id!;
+    const later = await capture('Later note');
+    await earlier.undo();
+    expect((await api.block(later.blockId)).parent_id).toBe(shared);
+    await later.undo();
+    expect((await api.block(shared)).text).toBe(section.under.text);
+    const { rows } = await api.page(first.pageId);
+    expect(rows.some(({ block }) => block.parent_id === shared || block.parent_id === changed.id)).toBe(false);
+  });
+
   test('capture retry keeps its frozen identity after a lost acknowledgement without duplicating text', async () => {
     const session = `capture-ack-${++serial}`;
     const instance = await client(session);
@@ -931,6 +973,73 @@ describe('real workshop operations and recovery', () => {
     await expect(api.pageByTitle(tag)).rejects.toMatchObject({ status: 404 });
     expect((await api.block(first)).text).toBe(`#[[${target.id}|${completed}]] `);
     expect(doc.block(first)?.text).toBe(`#[[${target.id}|${completed}]] `);
+    doc.release();
+  });
+
+  test('late title linking preserves split, caret and continuation through repeated undo and redo', async () => {
+    const instance = await client();
+    const { id, doc, first } = await page(instance, '');
+    const title = `Reading ${++serial}`;
+    const target = await instance.createPage(title);
+    await instance.flush();
+    const literal = `See [[${title}]]`;
+    const linked = `See [[${target}|${title}]]`;
+    const start = { id: first, offset: 0 };
+    const end = { id: first, offset: literal.length };
+    const resolved = { id: first, offset: linked.length };
+    success(doc.edit({ kind: 'text', id: first, text: literal, caret: end.offset }, start));
+    const split = success(
+      doc.edit({ kind: 'replaceRange', range: { anchor: end, head: end }, between: [], text: '', mode: 'split' }, end),
+    );
+    const next = split.caret!;
+    const body = 'Next idea';
+    success(doc.edit({ kind: 'text', id: next.id, text: body, caret: body.length }, next));
+    await instance.flush();
+
+    expect(doc.undo()).toEqual(next);
+    await linkBlockTitles(instance, doc, first, () => true);
+    expect(doc.redo()).toEqual({ id: next.id, offset: body.length });
+    for (let round = 0; round < 2; round++) {
+      expect(doc.undo()).toEqual(next);
+      expect(doc.undo()).toEqual({ ...resolved, range: { anchor: resolved, head: resolved } });
+      expect(ids(doc)).toEqual([first]);
+      expect(doc.block(first)?.text).toBe(linked);
+      expect(doc.undo()).toEqual(start);
+      expect(doc.block(first)?.text).toBe('');
+      expect(doc.redo()).toEqual(resolved);
+      expect(doc.redo()).toEqual(next);
+      expect(doc.redo()).toEqual({ id: next.id, offset: body.length });
+      expect(doc.canRedo()).toBe(false);
+      await instance.flush();
+      expect((await api.page(id)).rows.map(row => [row.block.id, row.block.text])).toEqual([
+        [first, linked],
+        [next.id, body],
+      ]);
+    }
+    doc.release();
+  });
+
+  test('an interrupted or superseded paired query creates nothing; leaving a literal title links it', async () => {
+    const instance = await client();
+    const title = `Charles Van ${++serial}`;
+    const existing = await instance.createPage(`${title} Doren`);
+    const draft = `Ask [[${title}]]`;
+    const { doc, first } = await page(instance, draft);
+    await linkBlockTitles(instance, doc, first, () => false);
+    expect(doc.block(first)?.text).toBe(draft);
+    const lookup = linkBlockTitles(instance, doc, first, () => true);
+    const chosen = `Ask [[${existing}]]`;
+    success(doc.edit({ kind: 'text', id: first, text: chosen }));
+    await lookup;
+    await instance.flush();
+    await expect(api.pageByTitle(title)).rejects.toMatchObject({ status: 404 });
+    expect((await api.block(first)).text).toBe(chosen);
+
+    success(doc.edit({ kind: 'text', id: first, text: draft }));
+    await linkBlockTitles(instance, doc, first, () => true);
+    await instance.flush();
+    const target = await api.pageByTitle(title);
+    expect((await api.block(first)).text).toBe(`Ask [[${target.id}|${title}]]`);
     doc.release();
   });
 
@@ -3143,6 +3252,47 @@ describe('real workshop operations and recovery', () => {
     }
   });
 
+  test('History Undo updates a held row before the next edit and starts a new typing group', async () => {
+    const instance = await client();
+    const { doc, id, first } = await page(instance, 'Before');
+    success(doc.edit({ kind: 'text', id: first, text: 'Before appended' }));
+    await instance.flush();
+    const edit = (await api.history()).find(entry => entry.page?.id === id && entry.undoable)!;
+    const undo = await instance.api.undoChange(edit.seq);
+    expect(doc.block(first)).toMatchObject({
+      text: 'Before',
+      revision: undo.committed.revisions.find(row => row.id === first)!.revision,
+      conflict: null,
+    });
+    success(doc.edit({ kind: 'text', id: first, text: `${doc.block(first)!.text} next` }));
+    await instance.flush();
+    expect((await api.block(first)).text).toBe('Before next');
+    expect(doc.block(first)?.conflict).toBeNull();
+    doc.undo();
+    expect(doc.block(first)?.text).toBe('Before');
+    await instance.flush();
+    doc.release();
+  });
+
+  test('History Undo keeps an unsent draft alongside the restored text', async () => {
+    const instance = await client();
+    const { doc, id, first } = await page(instance, 'Before');
+    success(doc.edit({ kind: 'text', id: first, text: 'Saved' }));
+    await instance.flush();
+    const edit = (await api.history()).find(entry => entry.page?.id === id && entry.undoable)!;
+    success(doc.edit({ kind: 'text', id: first, text: 'Saved #draft' }));
+    doc.holdTag(first, true);
+    await instance.api.undoChange(edit.seq);
+    expect(doc.block(first)?.text).toBe('Saved #draft');
+    expect(doc.block(first)?.conflict?.remoteText).toBe('Before');
+    expect(doc.saveState()).toBe('conflict');
+    doc.resolveConflict(first, 'theirs');
+    await instance.flush();
+    expect(doc.block(first)?.text).toBe('Before');
+    expect(doc.block(first)?.conflict).toBeNull();
+    doc.release();
+  });
+
   test('remote edit against unsent local text keeps both versions and resolves explicitly', async () => {
     const instance = await client();
     const { doc, first } = await page(instance, 'base');
@@ -3506,6 +3656,43 @@ describe('real workshop operations and recovery', () => {
     expect((await api.page(id)).rows.map(row => row.block.id)).toEqual([first]);
     expect(doc.status()).toBe('ready');
     expect(doc.block(first)?.text).toBe('keep this ID');
+  });
+
+  test('deletion undo keeps Stream and Concept memberships on the held and reopened note', async () => {
+    const instance = await client();
+    const target = await page(instance);
+    const other = await page(instance);
+    for (const { doc, id } of [target, other]) {
+      success(doc.addType(id, 'Stream'));
+      success(doc.addType(id, 'Concept'));
+    }
+    await instance.flush();
+    await instance.deletePage(target.id);
+    await instance.restorePage(target.id);
+    expect([...target.doc.root()!.manual_types].sort()).toEqual(['Concept', 'Stream']);
+    target.doc.release();
+    const reopened = instance.open(target.id);
+    await reopened.ready();
+    expect([...reopened.root()!.manual_types].sort()).toEqual(['Concept', 'Stream']);
+    reopened.release();
+    other.doc.release();
+  });
+
+  test('restoring a deletion from another window repopulates an already open missing note', async () => {
+    const author = await client();
+    const { id, doc, first } = await page(author, 'Keep the outline');
+    success(doc.addType(id, 'Stream'));
+    await author.flush();
+    await author.deletePage(id);
+    doc.release();
+    const instance = await client();
+    const missing = instance.open(id);
+    await expect(missing.ready()).rejects.toThrow();
+    await instance.restorePage(id);
+    expect(missing.status()).toBe('ready');
+    expect(missing.root()?.manual_types).toContain('Stream');
+    expect(missing.block(first)?.text).toBe('Keep the outline');
+    missing.release();
   });
 
   test('created-page undo retains later edit redo through deletion and restoration', async () => {

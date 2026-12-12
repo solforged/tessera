@@ -9,7 +9,7 @@ import { Button } from '../ui/Button';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';
 import { isPhone } from '../ui/viewport';
-import { Choice } from './Choice';
+import { Choice, SettingSwitch } from './Choice';
 import { Group } from './Group';
 import { dropIndex, makeRoom, settleOffset } from './reorder';
 
@@ -240,18 +240,10 @@ export function TodaySettings(props: { id: string; heading: JSX.Element; pane: s
     </>
   );
   const tileSwitch = (key: (typeof tiles)[number][0]) => (
-    <input
-      class="settings-switch"
-      type="checkbox"
-      role="switch"
+    <SettingSwitch
       checked={template().tiles[key]}
-      disabled={busy()}
-      onChange={event => {
-        const on = event.currentTarget.checked;
-        void save({ tiles: { ...template().tiles, [key]: on } }).then(saved => {
-          if (!saved) event.currentTarget.checked = !on;
-        });
-      }}
+      busy={busy()}
+      onChange={on => save({ tiles: { ...template().tiles, [key]: on } })}
     />
   );
 
@@ -348,22 +340,18 @@ export function TodaySettings(props: { id: string; heading: JSX.Element; pane: s
                     </Show>
                   </span>
                 </span>
-                <input
-                  class="settings-switch"
-                  type="checkbox"
-                  role="switch"
-                  aria-label={`Show ${section.name}`}
-                  aria-describedby={`${props.id}-${section.id}-role`}
+                <SettingSwitch
+                  id={`${props.id}-${section.id}-switch`}
+                  label={`Show ${section.name}`}
+                  describedBy={`${props.id}-${section.id}-role`}
                   checked={section.on}
-                  disabled={busy() || !!locked(section)}
-                  onChange={event => {
-                    const on = event.currentTarget.checked;
-                    void save({
+                  busy={busy()}
+                  disabled={!!locked(section)}
+                  onChange={on =>
+                    save({
                       sections: template().sections.map(value => (value.id === section.id ? { ...value, on } : value)),
-                    }).then(saved => {
-                      if (!saved) event.currentTarget.checked = !on;
-                    });
-                  }}
+                    })
+                  }
                 />
               </li>
             )}

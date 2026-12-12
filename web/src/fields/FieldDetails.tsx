@@ -73,8 +73,8 @@ export function FieldDetails(props: FieldDetailsProps) {
   const [roleMenu, setRoleMenu] = createSignal<HTMLElement | null>(null);
   const [countsMenu, setCountsMenu] = createSignal<HTMLElement | null>(null);
   const [editing, setEditing] = createSignal<{ id: string; text: string } | null>(null);
-  const [adding, setAdding] = createSignal(false);
-  const [option, setOption] = createSignal('');
+  const [option, setOption] = createSignal<string | null>(null);
+  let addButton!: HTMLButtonElement;
   const [targetsMenu, setTargetsMenu] = createSignal<HTMLElement | null>(null);
   const [mappings, setMappings] = createSignal<InterpretationMap>({});
   const [impact, setImpact] = createSignal<FieldImpact>();
@@ -272,9 +272,13 @@ export function FieldDetails(props: FieldDetailsProps) {
       setApplying(false);
     }
   };
+  const cancelAdding = () => {
+    setOption(null);
+    (addButton.disabled ? article : addButton).focus({ preventScroll: true });
+  };
   const addOption = () => {
     const doc = props.document;
-    const text = option().trim();
+    const text = option()?.trim();
     if (!doc || !ready() || !text) return;
     const result = doc.edit({
       kind: 'insert',
@@ -287,8 +291,7 @@ export function FieldDetails(props: FieldDetailsProps) {
       return;
     }
     article.focus({ preventScroll: true });
-    setOption('');
-    setAdding(false);
+    setOption(null);
     setError('');
   };
   const applyKind = async () => {
@@ -809,15 +812,21 @@ export function FieldDetails(props: FieldDetailsProps) {
                       </table>
                       <Show when={!value().field.built_in}>
                         <Show
-                          when={adding()}
+                          when={option() !== null}
                           fallback={
-                            <Button class="field-add" disabled={!ready()} onClick={() => setAdding(true)}>
+                            <Button ref={addButton} class="field-add" disabled={!ready()} onClick={() => setOption('')}>
                               + Add option
                             </Button>
                           }
                         >
                           <form
                             class="field-inline-edit"
+                            onKeyDown={event => {
+                              if (event.key !== 'Escape' || event.isComposing) return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              cancelAdding();
+                            }}
                             onSubmit={event => {
                               event.preventDefault();
                               addOption();
@@ -826,14 +835,14 @@ export function FieldDetails(props: FieldDetailsProps) {
                             <input
                               class="input"
                               aria-label="New option"
-                              value={option()}
+                              value={option() ?? ''}
                               onInput={event => setOption(event.currentTarget.value)}
                               ref={input => queueMicrotask(() => input.focus())}
                             />
-                            <Button type="submit" disabled={!ready() || !option().trim()}>
+                            <Button type="submit" disabled={!ready() || !option()?.trim()}>
                               Add option
                             </Button>
-                            <Button onClick={() => setAdding(false)}>Cancel</Button>
+                            <Button onClick={cancelAdding}>Cancel</Button>
                           </form>
                         </Show>
                       </Show>

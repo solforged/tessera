@@ -283,6 +283,17 @@ export function retryTime(timestamp: number, timeZone: string): string {
   );
 }
 
+/** Keep the order in which rows were checked without carrying a hidden card into a new batch. */
+export function visibleSourceSelection(selected: Set<string>, visible: ReadonlySet<string>): Set<string> {
+  let next = selected;
+  for (const id of selected) {
+    if (visible.has(id)) continue;
+    if (next === selected) next = new Set(selected);
+    next.delete(id);
+  }
+  return next;
+}
+
 export function selectSources(
   ids: readonly string[],
   selected: ReadonlySet<string>,

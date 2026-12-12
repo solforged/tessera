@@ -298,6 +298,26 @@ impl Engine<'_, '_> {
                 self.checked(id, *base_revision, index, false)?;
                 self.delete(id)
             }
+            Operation::DeleteLeaf {
+                id,
+                revision,
+                optional,
+            } => {
+                match self.checked(id, *revision, index, false) {
+                    Err(Error::Conflict { .. }) if *optional => return Ok(()),
+                    result => result?,
+                };
+                // Inserting a child does not change the parent's revision. Check inside
+                // the write transaction, after any earlier deletes in this batch.
+                if self.last_child(id)?.is_some() {
+                    return if *optional {
+                        Ok(())
+                    } else {
+                        Err(validation("This row now has children. They were kept."))
+                    };
+                }
+                self.delete(id)
+            }
             _ => unreachable!("dispatched by variant"),
         }
     }
@@ -345,6 +365,48 @@ impl Engine<'_, '_> {
                 self.touch(&id, revision + 1);
                 self.removed.remove(&id);
                 self.tags_changed(&id)?;
+                self.restore_pruned_types(&row)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A member keeps its type IDs while deleted. Only a matching cleanup ticket
+    /// can bring a missing type back: a separate Delete or Merge must stand.
+    /// The last member may have disappeared in a later change than this one.
+    /// Leave any explicit tag restores in this batch to their own revision checks.
+    fn restore_pruned_types(&mut self, member: &Stored) -> Result<()> {
+        let targets = self
+            .tx
+            .prepare_cached(
+                "SELECT t.id, MAX(m.manual) FROM memberships m JOIN blocks t ON t.id = m.type_id
+             JOIN deletion_events d ON d.id = t.deletion_id JOIN changes c ON c.seq = d.change_seq
+             WHERE m.block_id = ?1
+               AND EXISTS (SELECT 1 FROM json_each(c.committed, '$.pruned_pages') p
+                 WHERE json_extract(p.value, '$.id') = t.id
+                   AND json_extract(p.value, '$.deletion_id') = t.deletion_id
+                   AND json_extract(p.value, '$.revision') = t.revision)
+               AND NOT EXISTS (SELECT 1 FROM changes batch, json_each(batch.operations) op
+                 WHERE batch.seq = ?2 AND json_extract(op.value, '$.op') = 'restore'
+                   AND json_extract(op.value, '$.id') = t.id)
+             GROUP BY t.id ORDER BY t.id",
+            )?
+            .query_map(params![member.block.id, self.seq], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (target, manual) in targets {
+            // Editing and deleting together can leave the old text index on a tombstone.
+            if !manual
+                && !crate::storage::tag_tokens(&member.block.text)
+                    .any(|token| token.id == Some(target.as_str()))
+            {
+                continue;
+            }
+            let row = stored(self.tx, &target)?.expect("membership target exists");
+            // A generated title can name another of this member's types.
+            if let Some(event) = &row.deletion_id {
+                self.restore(&row, event)?;
             }
         }
         Ok(())

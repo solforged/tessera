@@ -3,6 +3,7 @@ import {
   Match,
   Show,
   Switch,
+  batch,
   createEffect,
   createMemo,
   createResource,
@@ -29,17 +30,18 @@ import { Seg } from '../ui/Seg';
 import { Picker } from '../ui/Picker';
 import { InlinePopups, Popup, type PopupAnchor } from '../ui/Popup';
 import { CaptureField } from '../capture/CaptureField';
-import { CardComposerBody } from '../review/CardComposer';
-import { AddSourceBody } from '../library/AddSheet';
+import { CardComposerBody, type CardComposerBodyProps } from '../review/CardComposer';
+import { AddSourceBody, type AddDraft } from '../library/AddSheet';
 import { PageDraft } from './PageDraft';
-import { inferKind, type CreateInto, type CreateKind, type CreateRequest } from './request';
+import { blankDraftFields, draftInto, draftKind, hasDraftFields, webAddress, type DraftFieldsState } from './draft';
+import type { CreateInto, CreateKind, CreateRequest } from './request';
 import { kindNoun } from './kinds';
 import { CapturedToday, LinkPreview, ReadingUnder, shortTitle, underText } from './SlipParts';
 import { titledLink } from './today-journal';
 import { linkWhenImported } from './link-import';
 import type { UnderChoice } from './SlipParts';
 import { SlipLoadingContext } from './slip-loading';
-import { captureSection, isWritten, section, sectionTarget } from '../tasks/today-template';
+import { isWritten, section, sectionTarget } from '../tasks/today-template';
 import './create.css';
 
 export interface CreateNotice {
@@ -68,10 +70,24 @@ const lineKinds: { kind: CreateKind; label: string; icon: IconName }[] = [
   { kind: 'link', label: 'Link', icon: 'link' },
   { kind: 'source', label: 'Source', icon: 'library' },
 ];
-const webAddress = (text: string) => (/^https?:\/\/\S+$/i.test(text.trim()) ? text.trim() : null);
 
-/** Lines a slip lost to Escape, Cancel or Close, offered back when the same kind of slip opens empty again. */
-const abandoned = new Map<string, string>();
+interface SlipDraft {
+  kind: CreateKind;
+  chosen: boolean;
+  taskFromPrefix: boolean;
+  into?: CreateInto;
+  under?: UnderChoice;
+  linkLibrary: boolean;
+  text: string;
+  picked: Map<string, string>;
+  gist: string;
+  fields: Record<string, DraftFieldsState>;
+  card: CardComposerBodyProps['restore'];
+  source: AddDraft['editing'];
+}
+
+/** File the draft by the shortcut that opened it, not by the kind and destination chosen while writing. */
+const abandoned = new Map<string, SlipDraft>();
 /** Find's "as…" slip starts from its own text and kind chooser, so it neither takes nor leaves a draft. */
 const draftKey = (request: CreateRequest) =>
   request.focus
@@ -79,11 +95,6 @@ const draftKey = (request: CreateRequest) =>
     : JSON.stringify([request.kind, request.into ?? null, !!request.lockKind, request.scheduledDate ?? null]);
 
 export function CreateSlip(props: CreateSlipProps) {
-  const key = props.request.text ? null : draftKey(props.request);
-  const earlier = key ? abandoned.get(key) : undefined;
-  if (key) abandoned.delete(key);
-  const request = earlier ? { ...props.request, text: earlier } : props.request;
-  let draft = request.text;
   let closeEditor: (() => boolean) | undefined;
   const [dirty, setDirty] = createSignal(false);
   // Hold the first frame until the slip has its fields and recent captures, so it never grows while fading in.
@@ -91,8 +102,6 @@ export function CreateSlip(props: CreateSlipProps) {
   // Escape on a phone sheet first closes an open Kind or Atom editor; only then does it close the slip.
   const cancel = () => {
     if (closeEditor?.()) return;
-    const slot = draftKey(props.request);
-    if (slot && draft.trim()) abandoned.set(slot, draft);
     props.onDismiss();
   };
   return (
@@ -112,17 +121,13 @@ export function CreateSlip(props: CreateSlipProps) {
     >
       <CreateSlipBody
         {...props}
-        request={request}
+        draftSlot={draftKey(props.request)}
         onOpen={(target, beside) => {
           props.onDismiss();
           props.onOpen(target, beside);
         }}
-        onCancel={cancel}
         onEditors={close => {
           closeEditor = close;
-        }}
-        onText={value => {
-          draft = value;
         }}
         onDraft={value => {
           setDirty(value);
@@ -139,26 +144,25 @@ export function CreateSlip(props: CreateSlipProps) {
 export function CreateSlipBody(
   props: CreateSlipProps & {
     sheet?: boolean;
-    onCancel?(): void;
+    draftSlot?: string | null;
     onEditors?(close: () => boolean): void;
-    onText?(text: string): void;
     onSettled?(): void;
   },
 ) {
-  const [kind, setKind] = createSignal<CreateKind>(props.request.kind);
-  const [text, setText] = createSignal(props.request.text);
-  const [gist, setGist] = createSignal('');
+  const slot = props.draftSlot;
+  const restore = slot && !props.request.text ? abandoned.get(slot) : undefined;
+  const [kind, setKind] = createSignal<CreateKind>(restore?.kind ?? props.request.kind);
+  const [text, setText] = createSignal(restore?.text ?? props.request.text);
+  const [gist, setGist] = createSignal(restore?.gist ?? '');
+  const [fields, setFields] = createSignal<SlipDraft['fields']>(restore?.fields ?? {});
+  const [card, setCard] = createSignal(restore?.card);
+  const [source, setSource] = createSignal(restore?.source ?? null);
+  const picked = restore?.picked ?? new Map<string, string>();
+  const emptyFields = blankDraftFields();
+  const [saving, setSaving] = createSignal(false);
   const template = () => props.workshop.todayTemplate();
-  // A journal destination resolves to the capture section, Inbox unless Settings › Today changes it.
-  const resolve = (value: CreateInto): CreateInto =>
-    value.kind === 'journal' && !value.section ? { kind: 'journal', section: captureSection(template()).id } : value;
-  // A phone's four kinds are one segment, so a question goes where a note does until the writer picks an atom to make instead.
-  const defaultInto = (kind: CreateKind): CreateInto =>
-    resolve({
-      kind:
-        (kind === 'question' && !props.sheet) || kind === 'project' || kind.startsWith('type:') ? 'page' : 'journal',
-    });
-  const [into, setInto] = createSignal<CreateInto>(resolve(props.request.into ?? defaultInto(props.request.kind)));
+  const [preferredInto, setPreferredInto] = createSignal(restore?.into ?? props.request.into);
+  const into = createMemo(() => draftInto(kind(), preferredInto(), template(), props.sheet));
   /** Written sections that are on, and Notes, in template order. */
   const sections = createMemo(() =>
     template().sections.filter(value => value.on && (isWritten(value) || value.id === 'notes')),
@@ -180,8 +184,8 @@ export function CreateSlipBody(
   };
   /** Where a line lands, as the button and notice name it: the section, or the source under Reading. */
   const landing = () => (reading() ? `under ${shortTitle(reading()!.title)}` : `to ${sectionName() ?? 'today'}`);
-  let chosen = !!props.request.lockKind;
-  let destinationChosen = !!props.request.into;
+  let chosen = restore?.chosen ?? false;
+  let taskFromPrefix = restore?.taskFromPrefix ?? false;
   const [picker, setPicker] = createSignal<HTMLElement>();
   const [query, setQuery] = createSignal('');
   const [added, setAdded] = createSignal(0);
@@ -194,15 +198,13 @@ export function CreateSlipBody(
     (index()?.kinds ?? []).filter(value => value.tag && !lineKinds.some(line => line.kind === value.key)),
   );
   const [kindMenu, setKindMenu] = createSignal<HTMLElement>();
-  const [under, setUnder] = createSignal<UnderChoice>();
+  const [under, setUnder] = createSignal(restore?.under);
   // The phone sheet's head carries the Add stamp, which belongs to the line or card below, so it is drawn into the head from here.
   const [head, setHead] = createSignal<HTMLElement>();
   const [cardReady, setCardReady] = createSignal(false);
   const cardForm = createUniqueId();
   const [linkTitle, setLinkTitle] = createSignal<string | null>(null);
-  const [linkLibrary, setLinkLibrary] = createSignal(false);
-  // A card's back is not the slip's text, so the card form reports its own typed content.
-  const [cardDirty, setCardDirty] = createSignal(false);
+  const [linkLibrary, setLinkLibrary] = createSignal(restore?.linkLibrary ?? false);
   const [recipes] = createResource(
     () => (kind().startsWith('type:') && noteKind()?.type_id) || false,
     async id => (await props.workshop.api.cardTemplates(id)).filter(recipe => recipe.applied),
@@ -216,6 +218,7 @@ export function CreateSlipBody(
   track(() => kind().startsWith('type:') && !index());
   /** On the phone sheet the Kind menu and Atom picker live inside the slip: close the open one, returning focus to its trigger. */
   const closeEditor = () => {
+    if (saving()) return true;
     const trigger = kindMenu() ?? picker();
     if (!props.sheet || !trigger) return false;
     setKindMenu(undefined);
@@ -247,9 +250,8 @@ export function CreateSlipBody(
     setPicker(body.querySelector<HTMLElement>('.create-into-seg [role="radio"]:last-child') ?? undefined);
   };
   props.onEditors?.(closeEditor);
-  /** Escape, Cancel and Close abandon the draft; saving and creating dismiss without it. */
   const cancel = () => {
-    if (!closeEditor()) (props.onCancel ?? props.onDismiss)();
+    if (!closeEditor()) props.onDismiss();
   };
   const atom = () => {
     const destination = into();
@@ -305,16 +307,17 @@ export function CreateSlipBody(
     ([value, roots]) => completeNames(props.workshop, value, roots),
   );
   let body!: HTMLDivElement;
-  let taskFromPrefix = false;
   function changeKind(next: CreateKind, explicit: boolean) {
+    if (saving()) return;
     if (explicit) {
       chosen = true;
       taskFromPrefix = false;
     }
     if (kind() === next) return;
+    // Only project an edited card into a line when the writer actually switches away from Card.
+    const sides = card();
+    if (kind() === 'card' && sides) setText(sides.back.trim() ? `${sides.front} >> ${sides.back}` : sides.front);
     setKind(next);
-    if (!destinationChosen) setInto(defaultInto(next));
-    if ((next === 'task' || next === 'card') && into().kind === 'page') setInto(resolve({ kind: 'journal' }));
     queueMicrotask(() => {
       const field = body.querySelector<HTMLInputElement | HTMLTextAreaElement>(
         next === 'card' && !explicit ? '.card-composer-back textarea' : 'textarea,input:not([type="file"])',
@@ -326,22 +329,62 @@ export function CreateSlipBody(
       }
     });
   }
-  function changeText(value: string) {
-    setText(value);
-    if (!chosen) {
-      // Settings › Today decides whether a pasted web address infers Link or Source.
-      const inferred = inferKind(value);
-      changeKind(
-        (inferred === 'source' && webAddress(value) && template().links === 'link' ? 'link' : inferred) ??
-          (taskFromPrefix ? 'task' : props.request.kind),
-        false,
-      );
-    }
+  function inferText(value: string) {
+    if (!chosen) changeKind(draftKind(props.request, value, template().links, taskFromPrefix), false);
   }
-  createEffect(() =>
-    props.onDraft?.(text().trim().length > 0 || gist().trim().length > 0 || (kind() === 'card' && cardDirty())),
-  );
-  createEffect(() => props.onText?.(text()));
+  function changeText(value: string) {
+    // CaptureField also reports its initial value on mount. A resumed draft already knows its kind.
+    if (value === text()) return;
+    setCard(undefined);
+    setText(value);
+    inferText(value);
+  }
+  const dirty = () =>
+    !!(
+      text().trim() ||
+      gist().trim() ||
+      card()?.front.trim() ||
+      card()?.back.trim() ||
+      source() ||
+      Object.values(fields()).some(hasDraftFields)
+    );
+  createEffect(() => props.onDraft?.(dirty()));
+  // Navigation (including Captured today) retires the slip just like Escape. Only a save or discard clears it.
+  onCleanup(() => {
+    if (!slot) return;
+    if (!dirty()) {
+      if (restore) abandoned.delete(slot);
+      return;
+    }
+    abandoned.set(slot, {
+      kind: kind(),
+      chosen,
+      taskFromPrefix,
+      into: preferredInto(),
+      under: under(),
+      linkLibrary: linkLibrary(),
+      text: text(),
+      picked,
+      gist: gist(),
+      fields: fields(),
+      card: card(),
+      source: source(),
+    });
+  });
+  function clearDraft(next = '') {
+    batch(() => {
+      setText(next);
+      setGist('');
+      setFields({});
+      setCard(undefined);
+      setSource(null);
+      if (!next) picked.clear();
+    });
+  }
+  function accepted(next = '') {
+    clearDraft(next);
+    setAdded(value => value + 1);
+  }
   createEffect(() => {
     if (!loaders().some(loading => loading())) props.onSettled?.();
   });
@@ -349,7 +392,7 @@ export function CreateSlipBody(
     // A slow service must not keep the slip hidden; whatever arrives later still fits.
     const timer = setTimeout(() => props.onSettled?.(), 250);
     onCleanup(() => clearTimeout(timer));
-    if (text() && !chosen) changeText(text());
+    if (!restore && text()) inferText(text());
     if (props.sheet)
       setHead(body.closest<HTMLElement>('.popup')?.querySelector<HTMLElement>('.popup-sheet-tools') ?? undefined);
     if (props.request.focus === 'kind' && !props.request.lockKind) {
@@ -366,8 +409,7 @@ export function CreateSlipBody(
     }
   });
   function chooseInto(value: CreateInto) {
-    destinationChosen = true;
-    setInto(value);
+    if (!saving()) setPreferredInto(value);
   }
   function announce(receipt: CaptureReceipt, message: string) {
     // The slip may close after durable acceptance. Delivery still owns the shell acknowledgement.
@@ -388,7 +430,7 @@ export function CreateSlipBody(
       reason => props.onNotice?.({ message: reason instanceof Error ? reason.message : String(reason) }),
     );
   }
-  function saved(again: boolean, receipt: CaptureReceipt) {
+  function saved(again: boolean, receipt: CaptureReceipt, next: string) {
     const url = kind() === 'link' ? webAddress(text()) : null;
     if (!DEMO && url && linkLibrary()) {
       // The line is linked to its source once the import finishes; the text it was saved with tells an edit apart.
@@ -408,9 +450,8 @@ export function CreateSlipBody(
         .catch(reason => props.onNotice?.({ message: reason instanceof Error ? reason.message : String(reason) }));
     }
     announce(receipt, atom() ? `Added to ${destinationTitle()}` : `Added ${landing()}`);
-    setText('');
-    setAdded(value => value + 1);
-    if (!again) props.onDismiss();
+    accepted(next);
+    if (!again && !next) props.onDismiss();
   }
   async function saveCard(value: string) {
     const receipt = await props.workshop.appendCapture(value, null, [], {
@@ -419,8 +460,7 @@ export function CreateSlipBody(
     });
     await receipt.delivered;
     announce(receipt, 'Card added');
-    setText('');
-    setAdded(value => value + 1);
+    accepted();
   }
   /** The kind chip leading the line; Shift+Tab from the line reaches it, and Enter or a click opens the kind menu. */
   const chip = () => (
@@ -467,7 +507,10 @@ export function CreateSlipBody(
           {atom() ? destinationTitle() : 'Note…'}
         </Button>
         <Show when={atom()}>
-          <Button label="Remove destination" onClick={() => chooseInto(defaultInto(kind()))}>
+          <Button
+            label="Remove destination"
+            onClick={() => chooseInto(draftInto(kind(), undefined, template(), props.sheet))}
+          >
             ×
           </Button>
         </Show>
@@ -583,15 +626,18 @@ export function CreateSlipBody(
               noteKind={noteKind()}
               text={text()}
               gist={gist()}
+              fields={fields()[kind()] ?? emptyFields}
               sheet={!!props.sheet}
               onTextChange={changeText}
               onGistChange={setGist}
+              onFieldsChange={value => setFields({ ...fields(), [kind()]: value })}
+              onBusyChange={setSaving}
               onDismiss={cancel}
               onOpen={props.onOpen}
               onCreated={props.onCreated}
               onAdded={() => {
                 chosen = true;
-                setAdded(value => value + 1);
+                accepted();
               }}
               status={status()}
               defaultBeside={props.defaultBeside}
@@ -600,12 +646,17 @@ export function CreateSlipBody(
           <Match when={kind() === 'card'}>
             <CardComposerBody
               initialText={text()}
-              onTextChange={changeText}
+              restore={card()}
+              onEdit={(front, back) => {
+                setCard({ front, back });
+                setText('');
+              }}
               sheet={props.sheet}
               status={status()}
               onSave={saveCard}
+              onDiscard={clearDraft}
               onDismiss={props.onDismiss}
-              onDirtyChange={setCardDirty}
+              onBusyChange={setSaving}
               formId={cardForm}
               onReady={setCardReady}
             />
@@ -623,13 +674,13 @@ export function CreateSlipBody(
             <AddSourceBody
               workshop={props.workshop}
               initialText={text()}
+              restore={source() ? { query: text(), editing: source() } : undefined}
+              onDraft={value => setSource(value?.editing ?? null)}
               onTextChange={changeText}
               onDismiss={again => {
-                if (again) {
-                  chosen = true;
-                  setText('');
-                  setAdded(value => value + 1);
-                } else props.onDismiss();
+                accepted();
+                if (again) chosen = true;
+                else props.onDismiss();
               }}
               onJob={job =>
                 props.onNotice?.({
@@ -669,6 +720,7 @@ export function CreateSlipBody(
               contextDate={() => props.request.scheduledDate ?? props.workshop.todayDate()}
               schedule={kind() === 'task' && !!props.request.scheduledDate}
               initialText={text()}
+              picked={picked}
               fixedKind
               taskOnly={kind() === 'task'}
               question={kind() === 'question'}
@@ -702,74 +754,79 @@ export function CreateSlipBody(
                 input.setSelectionRange(input.value.length, input.value.length);
               }}
             >
-              {state => (
-                <>
-                  <Show when={kind() === 'link' && webAddress(text())}>
-                    {url => (
-                      <LinkPreview
+              {state => {
+                createEffect(() => setSaving(state.busy()));
+                return (
+                  <>
+                    <Show when={kind() === 'link' && webAddress(text())}>
+                      {url => (
+                        <LinkPreview
+                          workshop={props.workshop}
+                          url={url()}
+                          library={linkLibrary()}
+                          onLibrary={setLinkLibrary}
+                          onTitle={setLinkTitle}
+                        />
+                      )}
+                    </Show>
+                    <Show when={!phoneControls()}>{destination()}</Show>
+                    <Show when={!atom() && !props.sheet}>
+                      <CapturedToday
                         workshop={props.workshop}
-                        url={url()}
-                        library={linkLibrary()}
-                        onLibrary={setLinkLibrary}
-                        onTitle={setLinkTitle}
+                        refresh={added()}
+                        onOpen={(pageId, blockId) => {
+                          if (!state.busy()) props.onOpen({ kind: 'page', pageId, blockId }, false);
+                        }}
                       />
-                    )}
-                  </Show>
-                  <Show when={!phoneControls()}>{destination()}</Show>
-                  <Show when={!atom() && !props.sheet}>
-                    <CapturedToday
-                      workshop={props.workshop}
-                      refresh={added()}
-                      onOpen={(pageId, blockId) => props.onOpen({ kind: 'page', pageId, blockId }, false)}
-                    />
-                  </Show>
-                  <Show
-                    when={!props.sheet}
-                    fallback={
-                      <Show when={head()}>
-                        {mount => (
-                          <Portal mount={mount()}>
-                            <Button
-                              kind="stamp"
-                              disabled={state.busy() || !text().trim()}
-                              onClick={() => state.submit(false)}
-                            >
-                              Add
-                            </Button>
-                          </Portal>
-                        )}
-                      </Show>
-                    }
-                  >
-                    <footer class="create-foot">
-                      <span class="create-keys">
-                        <Show
-                          when={status()}
-                          fallback={
-                            <>
-                              <kbd>↵</kbd> Add <kbd>⇧↵</kbd> Add another <kbd>esc</kbd> Close
-                            </>
-                          }
-                        >
-                          {value => <span role="status">{value()}</span>}
+                    </Show>
+                    <Show
+                      when={!props.sheet}
+                      fallback={
+                        <Show when={head()}>
+                          {mount => (
+                            <Portal mount={mount()}>
+                              <Button
+                                kind="stamp"
+                                disabled={state.busy() || !text().trim()}
+                                onClick={() => state.submit(false)}
+                              >
+                                Add
+                              </Button>
+                            </Portal>
+                          )}
                         </Show>
-                      </span>
-                      <Button class="create-cancel" onClick={cancel}>
-                        Cancel
-                      </Button>
-                      <Button
-                        class="bordered create-add"
-                        disabled={state.busy() || !text().trim()}
-                        onClick={() => state.submit(false)}
-                      >
-                        <span class="create-add-label">
-                          {atom() ? `Add to ${destinationTitle()}` : `Add ${landing()}`}
+                      }
+                    >
+                      <footer class="create-foot">
+                        <span class="create-keys">
+                          <Show
+                            when={status()}
+                            fallback={
+                              <>
+                                <kbd>↵</kbd> Add <kbd>⇧↵</kbd> Add another <kbd>esc</kbd> Close
+                              </>
+                            }
+                          >
+                            {value => <span role="status">{value()}</span>}
+                          </Show>
                         </span>
-                      </Button>
-                    </footer>
-                  </Show>
-                </>
-              )}
+                        <Button class="create-cancel" onClick={cancel}>
+                          Cancel
+                        </Button>
+                        <Button
+                          class="bordered create-add"
+                          disabled={state.busy() || !text().trim()}
+                          onClick={() => state.submit(false)}
+                        >
+                          <span class="create-add-label">
+                            {atom() ? `Add to ${destinationTitle()}` : `Add ${landing()}`}
+                          </span>
+                        </Button>
+                      </footer>
+                    </Show>
+                  </>
+                );
+              }}
             </CaptureField>
           </Match>
         </Switch>

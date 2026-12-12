@@ -1,7 +1,9 @@
 import { batch, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { Accessor, Setter } from 'solid-js';
 import { ulid } from 'ulid';
-import type { Operation, Topic } from '../api/types';
+import type { Operation, Query, Topic } from '../api/types';
+import type { WorkshopClient } from '../document/contract';
+import { queriesEqual } from '../table/query';
 import { createTopicQuery, type TopicQuerySource } from '../ui/loading';
 
 export interface SavedViewRecord<TQuery> {
@@ -56,6 +58,96 @@ export interface SavedViewController<TView extends SavedViewRecord<TQuery>, TQue
   }) => Promise<string>;
   remove: (view: TView, reason?: string) => Promise<boolean>;
   undoDelete: (reason?: string) => Promise<TView | null>;
+}
+
+type SavedQuery = SavedViewRecord<Query>;
+
+/** A draft and its last save each own a revision. A topic refresh cannot advance either write's precondition. */
+export function createSavedQueryDraft(options: {
+  workshop: Pick<WorkshopClient, 'commit'>;
+  query: Accessor<Query>;
+  draftRevision?: number | null;
+  restore: (query: Query) => void;
+}) {
+  const [saved, setSaved] = createSignal<SavedQuery>();
+  const [base, setBase] = createSignal<{ query?: Query; revision: number | null }>(
+    options.draftRevision === undefined
+      ? { query: options.query(), revision: null }
+      : { revision: options.draftRevision },
+  );
+  const draftRevision = createMemo(() => {
+    const value = base();
+    const query = options.query();
+    return value.query && (value.query === query || queriesEqual(value.query, query)) ? undefined : value.revision;
+  });
+  const [history, setHistory] = createSignal<{
+    before?: SavedQuery;
+    after: SavedQuery;
+    revision: number | null;
+    undone: boolean;
+  }>();
+
+  const receive = (view: SavedQuery) => {
+    const known = saved();
+    if (known && view.revision <= known.revision) return;
+    const revision = draftRevision();
+    const original = base().query;
+    batch(() => {
+      setSaved(view);
+      if (revision === undefined) {
+        setBase(view);
+        if (!queriesEqual(options.query(), view.query)) options.restore(view.query);
+      } else if (
+        revision === view.revision ||
+        (revision === null && original && queriesEqual(original, view.query)) ||
+        queriesEqual(options.query(), view.query)
+      ) {
+        // A retained draft may only know its revision; an edit made during first load only knows its opening query.
+        setBase(view);
+      }
+    });
+  };
+
+  const stale = 'This saved view changed elsewhere. Reopen it to see the latest version.';
+  // Keep rejected edits in the pane, not as a second, stale command in shared recovery.
+  const submit = (operation: Operation) =>
+    options.workshop.commit([operation], undefined, undefined, { retainRejection: false });
+  const write = async ({ id, name, query }: Omit<SavedQuery, 'revision'>, revision: number | null) => {
+    const receipt = await submit({ op: 'save_view', id, name, query, base_revision: revision });
+    // A GET here could already describe someone else's subsequent save.
+    return { id, name, query, revision: receipt.views![0]!.revision };
+  };
+  const save = async (name?: string) => {
+    const before = name === undefined ? saved() : undefined;
+    if (name === undefined && (!before || before.revision !== draftRevision())) throw new Error(stale);
+    const after = await write(
+      { id: before?.id ?? ulid(), name: name ?? before!.name, query: options.query() },
+      before?.revision ?? null,
+    );
+    batch(() => {
+      setSaved(after);
+      setBase(after);
+      setHistory({ before, after, revision: after.revision, undone: false });
+    });
+  };
+  const replay = async () => {
+    const entry = history();
+    if (!entry) return;
+    if ((saved()?.revision ?? null) !== entry.revision) throw new Error(stale);
+    const value = entry.undone ? entry.after : entry.before;
+    const clean = draftRevision() === undefined ? options.query() : undefined;
+    let next: SavedQuery | undefined;
+    if (value) next = await write(value, entry.revision);
+    else await submit({ op: 'delete_view', id: entry.after.id, base_revision: entry.revision! });
+    batch(() => {
+      setSaved(next);
+      setBase(next ?? { query: entry.after.query, revision: null });
+      if (next && options.query() === clean) options.restore(next.query);
+      setHistory({ ...entry, revision: next?.revision ?? null, undone: !entry.undone });
+    });
+  };
+
+  return { saved, draftRevision, history, receive, save, replay };
 }
 
 const DEFAULT_DELETE_UNDO_MS = 10_000;

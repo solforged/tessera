@@ -279,6 +279,52 @@ fn delete_restore_is_exact_and_preserves_archive_and_separate_deletions() {
 }
 
 #[test]
+fn leaf_deletes_protect_later_children_and_only_restore_what_they_removed() {
+    let (_dir, mut nb) = fixture();
+    apply(
+        &mut nb,
+        vec![
+            page(1, "Work"),
+            insert(10, 1, None, "Book"),
+            insert(11, 10, None, "First note"),
+        ],
+    );
+    let leaf = |value, optional| Operation::DeleteLeaf {
+        id: id(value),
+        revision: 1,
+        optional,
+    };
+    let mut undo = batch(vec![leaf(11, false), leaf(10, true)]);
+    undo.idempotency_key = Some("undo-first-note".into());
+    apply(&mut nb, vec![insert(12, 11, None, "Later note")]);
+    assert!(matches!(
+        nb.apply(&undo),
+        Err(Error::Validation {
+            op_index: Some(0),
+            ..
+        })
+    ));
+    apply(
+        &mut nb,
+        vec![
+            moving(12, 1, 10, Some(11)),
+            Operation::SetArchived {
+                id: id(12),
+                base_revision: 2,
+                archived: true,
+            },
+        ],
+    );
+    let removed = nb.apply(&undo).unwrap();
+    assert_eq!(removed.removed, vec![id(11)]);
+    assert_eq!(nb.block(&id(12)).unwrap().parent_id, Some(id(10)));
+    assert!(nb.apply(&undo).unwrap().replayed);
+    nb.undo_change(removed.seq, &Actor::Person).unwrap();
+    assert_eq!(nb.block(&id(11)).unwrap().text, "First note");
+    assert!(nb.block(&id(12)).unwrap().archived);
+}
+
+#[test]
 fn restored_parent_can_enable_later_restore_in_same_batch() {
     let (_dir, mut nb) = fixture();
     apply(

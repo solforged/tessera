@@ -8,6 +8,7 @@ import type {
   Query,
   QueryResult,
 } from '../api/types';
+import type { IndexViewState } from '../core/contract';
 import { foldName } from '../outline/names';
 
 export type FindingAidEntry = { kind: 'note'; note: NoteEntry } | { kind: 'see'; reference: CrossReference };
@@ -106,19 +107,37 @@ export function groupKindIndex(index: Pick<KindIndex, 'notes' | 'see'> | undefin
   );
 }
 
+export type FilingState = NonNullable<IndexViewState['filing']>;
+export type FiledNotes = NonNullable<FilingState['undo']>;
+
+// The sections keep their identity across reads, even when one empties.
+export const filingSections = [
+  { key: 'text', label: 'With text' },
+  { key: 'blank', label: 'Blank' },
+] as const;
+
 export function filingGroups(notes: readonly NoteEntry[], summaries: Readonly<Record<string, NoteSummary>>) {
-  return [
-    {
-      key: 'text' as const,
-      label: 'With text',
-      notes: notes.filter(note => (summaries[note.id]?.text_blocks ?? 0) > 0),
-    },
-    {
-      key: 'blank' as const,
-      label: 'Blank',
-      notes: notes.filter(note => (summaries[note.id]?.text_blocks ?? 0) === 0),
-    },
-  ];
+  const text: NoteEntry[] = [];
+  const blank: NoteEntry[] = [];
+  for (const note of notes) ((summaries[note.id]?.text_blocks ?? 0) > 0 ? text : blank).push(note);
+  return { text, blank };
+}
+
+export function inspectedNote(rows: readonly NoteEntry[], id: string | undefined) {
+  return (id && rows.find(note => note.id === id)) || rows[0];
+}
+
+/** Never undo just part of a filing or rebase it onto a later edit. */
+export function undoFilingOperations(change: FiledNotes, revision: (id: string) => number | undefined) {
+  if (!change.pages.every(page => revision(page.id) === page.revision)) return;
+  return change.pages.map(
+    ({ id, revision }): Operation => ({
+      op: 'remove_type',
+      id,
+      base_revision: revision,
+      title: change.title,
+    }),
+  );
 }
 
 /** Creating the explicitly named type and filing must acknowledge as one atomic batch. */

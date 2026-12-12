@@ -318,6 +318,24 @@ back.
 
 ### Fixed
 
+- Kept the same rows selected after indenting or outdenting. Delete acts on
+  those rows, not their new parent or the rows in between. In the library,
+  removing a book from a collection also removes it from the selection.
+- Fixed selections across emoji and right-to-left text, and kept Redo from
+  losing the line after a link. Leaving an unfinished link to search no
+  longer creates a note for the partial title.
+- Kept unfinished tasks, cards, note details and library entries with their
+  drafts. Typing right after starting a reader note or creating a field now
+  reaches the new editor.
+- Restored tags and Stream membership with deleted notes. Undo in History
+  updates the open note, so the next edit no longer conflicts with the undo.
+  Undoing the first note under a book in Reading also removes the empty
+  heading if the note created it.
+- Kept unsaved table filters when switching to List and back. Saving a desk
+  or undoing a save no longer overwrites changes from another window.
+- Kept keyboard focus in Unfiled after filing a note and in Settings after
+  changing a switch. Back now restores the Unfiled filter, inspected note
+  and Undo when the filed notes haven't changed.
 - Rebuilt the contents of an old EPUB import that saved only the NCX's "Start"
   entry on every read instead of saving the rebuilt list. Saving it during a
   read failed on the read-only connections, so a page that cited such a book

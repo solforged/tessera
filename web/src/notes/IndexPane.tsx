@@ -15,21 +15,11 @@ import {
   untrack,
 } from 'solid-js';
 import { ulid } from 'ulid';
-import type {
-  IndexKind,
-  KindIndex,
-  NoteEntry,
-  NoteIndex,
-  NoteKind,
-  NoteSummary,
-  Operation,
-  Query,
-  View,
-} from '../api/types';
+import type { IndexKind, KindIndex, NoteEntry, NoteIndex, NoteKind, NoteSummary, Query, View } from '../api/types';
 import { missingFilter } from '../fields/required';
 import { RequiredGaps } from '../fields/RequiredGaps';
 import type { WorkshopClient } from '../document/contract';
-import type { IndexViewState, OpenTarget } from '../core/contract';
+import type { IndexViewState, OpenTarget, TableViewState } from '../core/contract';
 import { displayTitle, plainText, readableText } from '../outline/names';
 import { titleKey } from '../document/title-key';
 import { builtInTagReason, PageMergePicker } from '../outline/PageMerge';
@@ -38,8 +28,9 @@ import {
   copyQuery,
   filterLabel,
   missingQueryFields,
+  noteIndexQuery,
   noteTableQuery,
-  queriesEqual,
+  refreshedQuery,
   removeFilter,
   removeQueryField,
   retainFieldNames,
@@ -67,8 +58,16 @@ import {
   startableKinds,
   tagOnly,
 } from './kinds';
-import { filingGroups, filingOperations, settleFindingAid, wholeKindIndex } from './finding-aid';
-import type { FindingAidSnapshot } from './finding-aid';
+import {
+  filingGroups,
+  filingOperations,
+  filingSections,
+  inspectedNote,
+  settleFindingAid,
+  undoFilingOperations,
+  wholeKindIndex,
+} from './finding-aid';
+import type { FiledNotes, FilingState, FindingAidSnapshot } from './finding-aid';
 import { kindNoun } from '../create/kinds';
 import type { CreateOptions, CreateRequest } from '../create/request';
 import { createTopicQuery } from '../ui/loading';
@@ -83,12 +82,13 @@ import { sourceKindLabel } from '../library/query';
 interface IndexPaneProps {
   kindKey: string;
   kind: NoteKind | IndexKind | undefined;
+  targetQuery?: Query;
   view: IndexViewState;
   workshop: WorkshopClient;
   neighbour?: boolean;
   onActivate(): void;
   onCreate(request: CreateRequest, anchor?: PopupAnchor, options?: CreateOptions): void;
-  onOpen(target: OpenTarget, beside: boolean): void;
+  onOpen(target: OpenTarget, beside: boolean, restore?: TableViewState): void;
   onViewChange(view: IndexViewState): void;
   onDeletePages?(pages: { id: string; title: string }[]): Promise<void>;
   onSpread?: (noteIds: string[], beside: boolean) => void;
@@ -100,11 +100,8 @@ type NotePopup = {
   note: NoteEntry;
   notes?: NoteEntry[];
   anchor: HTMLElement;
+  afterFiling?: HTMLElement;
 };
-interface FiledNotes {
-  count: number;
-  undo(): Promise<void>;
-}
 const cover = isPhone;
 
 const tally = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -302,30 +299,32 @@ function KindIndexPane(props: IndexPaneProps) {
   // Filing and merging refresh at once rather than after the settle delay.
   const [version, setVersion] = createSignal(0);
   const [letter, setLetter] = createSignal('');
-  const [filter, setFilter] = createSignal<'all' | 'text' | 'blank'>('all');
-  const [selected, setSelected] = createSignal<string>();
+  // Reporting a new inspector or filter replaces the history entry, not the kind being read.
+  const kindKey = createMemo(() => props.kindKey);
+  const filing = createMemo(() => (kindKey() === 'unfiled' ? props.view.filing : undefined));
+  const filter = createMemo(() => filing()?.filter ?? 'all');
   const [filingSelection, setFilingSelection] = createSignal<ReadonlySet<string>>(new Set());
   let selectionAnchor: string | undefined;
-  const [filed, setFiled] = createSignal<FiledNotes>();
-  const [focusAfterFiling, setFocusAfterFiling] = createSignal<string>();
+  const lastFiling = createMemo(() => filing()?.undo);
+  const filed = createMemo(() => {
+    const change = lastFiling();
+    return change && undoFilingOperations(change, id => props.workshop.lookup(id)()?.revision);
+  });
   const [popup, setPopup] = createSignal<NotePopup>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   createEffect(() => {
-    props.kindKey;
-    setFilter('all');
-    setSelected(undefined);
+    kindKey();
     setLetter('');
     setPopup(undefined);
     setFilingSelection(new Set<string>());
     selectionAnchor = undefined;
-    setFiled(undefined);
   });
   const reads = kindReads.get(props.workshop) ?? new Map<string, KindIndex>();
   kindReads.set(props.workshop, reads);
   const cached = reads.get(props.kindKey);
   const [index] = createResource(
-    () => [props.kindKey, changes(), version()] as const,
+    () => [kindKey(), changes(), version()] as const,
     ([key]) =>
       props.workshop.api.kindNotes(key).then(result => {
         reads.set(key, result);
@@ -378,8 +377,17 @@ function KindIndexPane(props: IndexPaneProps) {
   const noteMode = () => props.kindKey !== 'unfiled';
   const grouping = () => query().note_view?.grouping ?? 'letter';
   const wholeKind = createMemo(() => wholeKindIndex(query(), props.kindKey, typeId() ?? null));
-  const report = (next = query()) =>
-    props.onViewChange({ scroll: scroll?.scrollTop ?? 0, noteQuery: copyQuery(next), viewId: props.view.viewId });
+  const report = (next = query(), state = filing()) =>
+    props.onViewChange({
+      scroll: scroll?.scrollTop ?? 0,
+      noteQuery: copyQuery(next),
+      viewId: props.view.viewId,
+      filing: state,
+    });
+  const updateFiling = (patch: Partial<FilingState>) => report(query(), { filter: filter(), ...filing(), ...patch });
+  const inspect = (id: string) => {
+    if (!noteMode() && filing()?.inspected !== id) updateFiling({ inspected: id });
+  };
   const updateQuery = (next: Query) => {
     const value = copyQuery(retainFieldNames(next));
     setQuery(value);
@@ -449,6 +457,7 @@ function KindIndexPane(props: IndexPaneProps) {
       (await props.workshop.api.query({ ...typeQuery(typeId() ?? null), note_kind: key, limit: 0 })).fields,
   );
   const savedViewId = createMemo(() => props.view.viewId);
+  const targetQuery = props.targetQuery;
   let observedSaved: View | undefined;
   const savedQuery = createTopicQuery<string, View>({
     workshop: props.workshop,
@@ -457,9 +466,13 @@ function KindIndexPane(props: IndexPaneProps) {
     fetcher: (id, signal) => props.workshop.api.view(id, signal),
     onSuccess: next => {
       untrack(() => {
-        const previous = observedSaved?.query ?? props.view.noteQuery;
-        if ((!previous || queriesEqual(query(), previous)) && !queriesEqual(query(), next.query))
-          updateQuery(next.query);
+        const previous = observedSaved?.query ?? targetQuery;
+        const refresh = refreshedQuery(
+          query(),
+          previous && noteIndexQuery(previous, props.kindKey),
+          noteIndexQuery(next.query, props.kindKey),
+        );
+        if (refresh) updateQuery(refresh);
         observedSaved = next;
       });
     },
@@ -529,11 +542,16 @@ function KindIndexPane(props: IndexPaneProps) {
     if ((cover() && selecting()) || event.shiftKey) toggleSelection(note.id, event.shiftKey);
     else openNote(note, event);
   };
-  const openTable = (event: MouseEvent) =>
+  const openTable = (event: MouseEvent) => {
+    const viewId = props.view.viewId ?? null;
+    const original = viewId ? (saved()?.query ?? targetQuery) : undefined;
+    const draft = noteTableQuery(query(), original);
     props.onOpen(
-      { kind: 'table', typeId: query().type, viewId: props.view.viewId ?? null, query: noteTableQuery(query()) },
+      { kind: 'table', typeId: draft.type, viewId, query: original ?? draft },
       opensBeside(event),
+      original ? { scroll: 0, query: draft } : undefined,
     );
+  };
   const saveView = async (name: string) => {
     if (!name.trim() || busy()) return;
     setBusy(true);
@@ -589,19 +607,17 @@ function KindIndexPane(props: IndexPaneProps) {
       .map(text => readableText(text, lookup))
       .filter(text => text.trim() && text.trim() !== preview(note).trim());
   const queue = createMemo(() => filingGroups(index.latest?.notes ?? [], index.latest?.summaries ?? {}));
-  const visibleQueue = createMemo(() =>
-    queue()
-      .filter(group => filter() === 'all' || group.key === filter())
-      .flatMap(group => group.notes),
-  );
+  const visibleQueue = createMemo(() => {
+    const key = filter();
+    return key === 'all' ? queue().text.concat(queue().blank) : queue()[key];
+  });
   const selectedForFiling = createMemo(() => visibleQueue().filter(note => filingSelection().has(note.id)));
   const clearFilingSelection = () => {
     setFilingSelection(new Set<string>());
     selectionAnchor = undefined;
   };
-  const changeFilter = (value: 'all' | 'text' | 'blank') => {
-    setFilter(value);
-    setSelected(undefined);
+  const changeFilter = (value: FilingState['filter']) => {
+    updateFiling({ filter: value, inspected: undefined });
     clearFilingSelection();
   };
   const selectForFiling = (note: NoteEntry, range: boolean) => {
@@ -618,11 +634,7 @@ function KindIndexPane(props: IndexPaneProps) {
     });
     if (!range || start < 0) selectionAnchor = note.id;
   };
-  const selectedNote = createMemo(
-    () =>
-      index.latest?.notes.find(note => note.id === selected()) ??
-      queue().find(group => filter() === 'all' || group.key === filter())?.notes[0],
-  );
+  const selectedNote = createMemo(() => inspectedNote(visibleQueue(), filing()?.inspected));
   const [actionCapabilities] = createResource(
     () => {
       const ids = [...new Set([selectedNote()?.id, popup()?.note.id].filter((id): id is string => !!id))];
@@ -639,28 +651,21 @@ function KindIndexPane(props: IndexPaneProps) {
         ? 'Note is still loading.'
         : builtInTagReason(note.title, capabilities, action);
   };
-  const openNote = (note: NoteEntry, event: MouseEvent) =>
+  const openNote = (note: NoteEntry, event: MouseEvent) => {
+    inspect(note.id);
     props.onOpen(
       { kind: 'page', pageId: note.page_id, blockId: note.id !== note.page_id ? note.id : undefined },
       listOpensBeside(event, !!props.neighbour),
     );
+  };
   const showPopup = (kind: NotePopup['kind'], note: NoteEntry, anchor: HTMLElement) => {
-    setSelected(note.id);
+    inspect(note.id);
     setError('');
     setPopup({ kind, note, anchor });
   };
   let scroll!: HTMLDivElement;
-  createEffect(() => {
-    const id = focusAfterFiling();
-    if (!id || index.loading) return;
-    const button = scroll?.querySelector<HTMLButtonElement>(`[data-note-id="${id}"] .index-file`);
-    if (button) {
-      button.focus();
-      setFocusAfterFiling(undefined);
-    }
-  });
-  const didFile = (notes: NoteEntry[], change: FiledNotes) => {
-    const ids = new Set(notes.map(note => note.id));
+  const didFile = (state: NotePopup, change: FiledNotes) => {
+    const ids = new Set(change.pages.map(page => page.id));
     const rows = visibleQueue();
     const at = rows.findIndex(note => ids.has(note.id));
     const next =
@@ -669,22 +674,25 @@ function KindIndexPane(props: IndexPaneProps) {
         .slice(0, at)
         .reverse()
         .find(note => !ids.has(note.id));
-    setPopup(undefined);
-    clearFilingSelection();
-    setFiled(change);
-    setSelected(next?.id);
+    // Let the picker hand off focus at dismissal, only if the user hasn't already moved it.
+    if (popup() === state) {
+      state.afterFiling =
+        (next && scroll.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(next.id)}"] .index-file`)) ?? scroll;
+      setPopup(undefined);
+      clearFilingSelection();
+      updateFiling({ inspected: next?.id, undo: change });
+    } else updateFiling({ undo: change });
     setVersion(value => value + 1);
-    if (next) setFocusAfterFiling(next.id);
-    else scroll.focus();
   };
   const undoFiling = async () => {
-    const change = filed();
-    if (!change || busy()) return;
+    const inverse = filed();
+    if (!inverse || busy()) return;
+    const change = lastFiling();
     setBusy(true);
     setError('');
     try {
-      await change.undo();
-      setFiled(undefined);
+      await props.workshop.commit(inverse, 'Undo filing notes');
+      if (lastFiling() === change) updateFiling({ undo: undefined });
       setVersion(value => value + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -1033,10 +1041,10 @@ function KindIndexPane(props: IndexPaneProps) {
                   <Button aria-pressed={filter() === 'all'} onClick={() => changeFilter('all')}>
                     All <span class="faint">{index.latest!.notes.length}</span>
                   </Button>
-                  <For each={queue()}>
+                  <For each={filingSections}>
                     {group => (
                       <Button aria-pressed={filter() === group.key} onClick={() => changeFilter(group.key)}>
-                        {group.label} <span class="faint">{group.notes.length}</span>
+                        {group.label} <span class="faint">{queue()[group.key].length}</span>
                       </Button>
                     )}
                   </For>
@@ -1044,7 +1052,7 @@ function KindIndexPane(props: IndexPaneProps) {
                 <Show when={filed()}>
                   {change => (
                     <div class="index-filing-status" role="status">
-                      <span>Filed {tally(change().count, 'note')}.</span>
+                      <span>Filed {tally(change().length, 'note')}.</span>
                       <Button disabled={busy()} onClick={() => void undoFiling()}>
                         Undo
                       </Button>
@@ -1076,8 +1084,8 @@ function KindIndexPane(props: IndexPaneProps) {
                         </div>
                       </Show>
                       <For
-                        each={queue().filter(
-                          group => group.notes.length && (filter() === 'all' || group.key === filter()),
+                        each={filingSections.filter(
+                          group => queue()[group.key].length && (filter() === 'all' || group.key === filter()),
                         )}
                       >
                         {group => (
@@ -1085,99 +1093,103 @@ function KindIndexPane(props: IndexPaneProps) {
                             <h2>
                               {group.label}
                               <span class="section-rule" />
-                              <span class="faint">{group.notes.length}</span>
+                              <span class="faint">{queue()[group.key].length}</span>
                             </h2>
-                            <For each={group.notes}>
-                              {note => (
-                                <div
-                                  class="index-queue-row"
-                                  data-note-id={note.id}
-                                  classList={{
-                                    selected: selectedNote()?.id === note.id,
-                                    'filing-selected': filingSelection().has(note.id),
-                                  }}
-                                  onKeyDown={event => {
-                                    if (
-                                      event.key.toLowerCase() === 'x' &&
-                                      !event.metaKey &&
-                                      !event.ctrlKey &&
-                                      !event.altKey &&
-                                      !(event.target instanceof HTMLInputElement)
-                                    ) {
-                                      event.preventDefault();
-                                      selectForFiling(note, event.shiftKey);
-                                    }
-                                  }}
-                                  onClick={event => {
-                                    if (
-                                      !(event.metaKey || event.ctrlKey || event.shiftKey) ||
-                                      (event.target instanceof Element &&
-                                        event.target.closest('.index-queue-actions, .index-queue-check'))
-                                    )
-                                      return;
-                                    event.preventDefault();
-                                    selectForFiling(note, event.shiftKey);
-                                  }}
-                                >
-                                  <input
-                                    class="index-queue-check"
-                                    type="checkbox"
-                                    aria-label={`Select ${note.title}`}
-                                    checked={filingSelection().has(note.id)}
-                                    onClick={event => {
-                                      event.stopPropagation();
-                                      selectForFiling(note, event.shiftKey);
-                                      event.currentTarget.checked = filingSelection().has(note.id);
+                            <For each={queue()[group.key].map(note => note.id)}>
+                              {(id, at) => {
+                                // Keep the controls mounted while a fresh read replaces the note objects.
+                                const note = () => queue()[group.key][at()]!;
+                                return (
+                                  <div
+                                    class="index-queue-row"
+                                    data-note-id={id}
+                                    classList={{
+                                      selected: selectedNote()?.id === id,
+                                      'filing-selected': filingSelection().has(id),
                                     }}
-                                  />
-                                  <button
-                                    class="index-queue-note"
-                                    type="button"
-                                    data-open-page={note.id}
-                                    data-open-label={note.title}
-                                    aria-pressed={selectedNote()?.id === note.id}
+                                    onKeyDown={event => {
+                                      if (
+                                        event.key.toLowerCase() === 'x' &&
+                                        !event.metaKey &&
+                                        !event.ctrlKey &&
+                                        !event.altKey &&
+                                        !(event.target instanceof HTMLInputElement)
+                                      ) {
+                                        event.preventDefault();
+                                        selectForFiling(note(), event.shiftKey);
+                                      }
+                                    }}
                                     onClick={event => {
-                                      if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-                                      setSelected(note.id);
-                                      if (cover()) openNote(note, event);
+                                      if (
+                                        !(event.metaKey || event.ctrlKey || event.shiftKey) ||
+                                        (event.target instanceof Element &&
+                                          event.target.closest('.index-queue-actions, .index-queue-check'))
+                                      )
+                                        return;
+                                      event.preventDefault();
+                                      selectForFiling(note(), event.shiftKey);
                                     }}
                                   >
-                                    <span class="index-entry-title" title={note.title}>
-                                      {note.title}
-                                    </span>
-                                    <Show
-                                      when={preview(note)}
-                                      fallback={
-                                        <span class="index-preview index-blank-preview">
-                                          {summary(note)?.referenced_from.length
-                                            ? `Referenced by ${summary(note)!
-                                                .referenced_from.map(page => displayTitle(page.title, lookup))
-                                                .join(' · ')}`
-                                            : 'No text yet'}
-                                        </span>
-                                      }
-                                    >
-                                      <span class="index-preview">{preview(note)}</span>
-                                    </Show>
-                                    <span class="index-apparatus">{apparatus(summary(note))}</span>
-                                  </button>
-                                  <div class="index-queue-actions">
-                                    <Button
-                                      class="index-file bordered"
-                                      onClick={event => showPopup('file', note, event.currentTarget)}
-                                    >
-                                      File
-                                    </Button>
-                                    <Button
-                                      class="bordered"
-                                      icon="more"
-                                      label={`Actions for ${note.title}`}
-                                      data-note-actions={note.id}
-                                      onClick={event => showPopup('menu', note, event.currentTarget)}
+                                    <input
+                                      class="index-queue-check"
+                                      type="checkbox"
+                                      aria-label={`Select ${note().title}`}
+                                      checked={filingSelection().has(id)}
+                                      onClick={event => {
+                                        event.stopPropagation();
+                                        selectForFiling(note(), event.shiftKey);
+                                        event.currentTarget.checked = filingSelection().has(id);
+                                      }}
                                     />
+                                    <button
+                                      class="index-queue-note"
+                                      type="button"
+                                      data-open-page={id}
+                                      data-open-label={note().title}
+                                      aria-pressed={selectedNote()?.id === id}
+                                      onClick={event => {
+                                        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+                                        if (cover()) openNote(note(), event);
+                                        else inspect(id);
+                                      }}
+                                    >
+                                      <span class="index-entry-title" title={note().title}>
+                                        {note().title}
+                                      </span>
+                                      <Show
+                                        when={preview(note())}
+                                        fallback={
+                                          <span class="index-preview index-blank-preview">
+                                            {summary(note())?.referenced_from.length
+                                              ? `Referenced by ${summary(note())!
+                                                  .referenced_from.map(page => displayTitle(page.title, lookup))
+                                                  .join(' · ')}`
+                                              : 'No text yet'}
+                                          </span>
+                                        }
+                                      >
+                                        <span class="index-preview">{preview(note())}</span>
+                                      </Show>
+                                      <span class="index-apparatus">{apparatus(summary(note()))}</span>
+                                    </button>
+                                    <div class="index-queue-actions">
+                                      <Button
+                                        class="index-file bordered"
+                                        onClick={event => showPopup('file', note(), event.currentTarget)}
+                                      >
+                                        File
+                                      </Button>
+                                      <Button
+                                        class="bordered"
+                                        icon="more"
+                                        label={`Actions for ${note().title}`}
+                                        data-note-actions={id}
+                                        onClick={event => showPopup('menu', note(), event.currentTarget)}
+                                      />
+                                    </div>
                                   </div>
-                                </div>
-                              )}
+                                );
+                              }}
                             </For>
                           </section>
                         )}
@@ -1627,9 +1639,9 @@ function KindIndexPane(props: IndexPaneProps) {
                 workshop={props.workshop}
                 notes={state.notes ?? [state.note]}
                 anchor={state.anchor}
-                returnFocus={() => noteOpener(state)}
+                returnFocus={() => state.afterFiling ?? noteOpener(state)}
                 onDismiss={() => setPopup(undefined)}
-                onFiled={change => didFile(state.notes ?? [state.note], change)}
+                onFiled={change => didFile(state, change)}
               />
             </Match>
             <Match when={state.kind === 'rename'}>
@@ -1872,17 +1884,9 @@ function FilingPicker(props: {
         targets.length === 1 ? 'File note under a tag' : 'File notes under a tag',
       );
       const revisions = new Map(receipt.revisions.map(block => [block.id, block.revision]));
-      const inverse: Operation[] = targets.map(page => ({
-        op: 'remove_type',
-        id: page.root.id,
-        base_revision: revisions.get(page.root.id)!,
-        title: choice.title,
-      }));
       props.onFiled({
-        count: targets.length,
-        undo: async () => {
-          await props.workshop.commit(inverse, 'Undo filing notes');
-        },
+        title: choice.title,
+        pages: targets.map(({ root }) => ({ id: root.id, revision: revisions.get(root.id)! })),
       });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

@@ -136,6 +136,8 @@ export interface TableViewState {
   titleWidth?: number;
   horizontalScroll?: number;
   desk?: { question: string | null; position: string | null; source: string | null; column: 0 | 1 | 2 };
+  /** Only for an edited saved desk. Null means editing began before its revision loaded. */
+  deskDraftRevision?: number | null;
 }
 export interface FieldsViewState {
   scroll: number;
@@ -159,6 +161,14 @@ export interface IndexViewState {
   scroll: number;
   noteQuery?: Query;
   viewId?: string | null;
+  filing?: {
+    readonly filter: 'all' | 'text' | 'blank';
+    readonly inspected?: string;
+    readonly undo?: {
+      readonly title: string;
+      readonly pages: readonly { readonly id: string; readonly revision: number }[];
+    };
+  };
 }
 export interface AgendaViewState {
   date: string;

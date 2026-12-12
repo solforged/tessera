@@ -53,6 +53,13 @@ export interface TextRange {
   head: Caret;
 }
 
+export interface RowRange {
+  anchor: string;
+  head: string;
+  /** Exact members captured before a tree move can leave gaps between the endpoints. */
+  ids?: readonly string[];
+}
+
 /** One block as the client sees it. Reading fields inside a reactive scope tracks them. */
 export interface BlockState {
   readonly id: string;
@@ -250,8 +257,15 @@ export type Edit =
    * `fieldEntry` identifies a known parent field; an empty leaf value exits it.
    */
   | { kind: 'split'; id: string; offset: number; zoomRoot?: string | null; fieldEntry?: string | null }
-  /** A new block, optionally with a frozen quote captured in the same undo step. */
-  | { kind: 'insert'; parentId: string; after: string | null; text?: string; quote?: QuoteState }
+  /** Insert below a zoom root creates its first child. All other insertions must stay in the subtree. */
+  | {
+      kind: 'insert';
+      parentId: string;
+      after: string | null;
+      text?: string;
+      quote?: QuoteState;
+      zoomRoot?: string | null;
+    }
   | { kind: 'image'; id: string; image: ImageRef | null }
   | { kind: 'occlusion'; id: string; occlusion: Occlusion | null }
   | { kind: 'insertImages'; parentId: string; after: string | null; images: ImageRef[] }
@@ -380,7 +394,7 @@ export interface PendingTextCommit {
 }
 
 /** Where undo or redo leaves the user: a caret, plus the text or row selection to restore if there was one. */
-export type HistoryCaret = Caret & { range?: TextRange; selection?: { anchor: string; head: string } };
+export type HistoryCaret = Caret & { range?: TextRange; selection?: RowRange };
 
 export type SaveState =
   /** Everything committed. */
@@ -423,6 +437,8 @@ export interface PageDocument {
 
   /** `caretBefore` is restored by undo. */
   edit(edit: Edit, caretBefore?: HistoryCaret | null): EditResult;
+  /** Save an automatic spelling change without making a new edit or discarding redo. */
+  rewriteText(id: string, before: string, after: string): void;
   /** Accept authored text now, then amend that same undoable commit until its async work finishes. */
   beginTextCommit(write: (edit: PageDocument['edit']) => EditResult): PendingTextCommit;
   /** Reserve a cross-page change's undo boundary immediately; Undo waits for a pending change to finish. */

@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import type { KindIndex, NoteEntry, NoteSummary, Query, QueryResult, QueryRow } from '../api/types';
+import { snapshotView } from '../shell/pane-state';
 import {
   filingGroups,
   filingOperations,
   groupKindIndex,
+  inspectedNote,
   parseNoteFind,
   settleFindingAid,
+  undoFilingOperations,
   wholeKindIndex,
 } from './finding-aid';
 
@@ -164,10 +167,46 @@ test('blank filing rows can have blocks and backlinks without having text', () =
     },
   };
   const groups = filingGroups([note('a', 'Referenced blank'), note('b', 'With prose'), note('c', 'Empty')], summaries);
-  expect(groups.map(group => [group.key, group.notes.map(note => note.id)])).toEqual([
-    ['text', ['b']],
-    ['blank', ['a', 'c']],
+  expect(groups.text.map(note => note.id)).toEqual(['b']);
+  expect(groups.blank.map(note => note.id)).toEqual(['a', 'c']);
+  expect(inspectedNote(groups.blank, 'c')?.id).toBe('c');
+  expect(inspectedNote(groups.blank, 'b')?.id).toBe('a');
+  expect(inspectedNote(groups.text, 'deleted')?.id).toBe('b');
+  expect(inspectedNote([], 'deleted')).toBeUndefined();
+});
+
+test('Back keeps the filing scope and only offers undo for the whole unchanged batch', () => {
+  const view = snapshotView({
+    scroll: 20,
+    filing: {
+      filter: 'blank',
+      inspected: 'next',
+      undo: {
+        title: 'Concept',
+        pages: [
+          { id: 'a', revision: 3 },
+          { id: 'b', revision: 9 },
+        ],
+      },
+    },
+  });
+  if (!('filing' in view) || !view.filing?.undo) throw new Error('Lost the filing on Back');
+  expect(view.filing.filter).toBe('blank');
+  expect(view.filing.inspected).toBe('next');
+  const change = view.filing.undo;
+  const revisions = new Map([
+    ['a', 3],
+    ['b', 9],
   ]);
+  const undo = () => undoFilingOperations(change, id => revisions.get(id));
+  expect(undo()).toEqual([
+    { op: 'remove_type', id: 'a', base_revision: 3, title: 'Concept' },
+    { op: 'remove_type', id: 'b', base_revision: 9, title: 'Concept' },
+  ]);
+  revisions.set('b', 10);
+  expect(undo()).toBeUndefined();
+  revisions.delete('b');
+  expect(undo()).toBeUndefined();
 });
 
 test('create type and file is one ordered batch while an existing type only adds membership', () => {

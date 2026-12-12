@@ -1,23 +1,25 @@
 import { describe, expect, test } from 'bun:test';
-import { EditorSelection, EditorState } from '@codemirror/state';
-import type { SelectionRange, TransactionSpec } from '@codemirror/state';
+import { EditorSelection, EditorState, StateEffect } from '@codemirror/state';
+import type { Line, SelectionRange, TransactionSpec } from '@codemirror/state';
 import { Direction } from '@codemirror/view';
-import type { EditorView } from '@codemirror/view';
+import type { BidiSpan, EditorView } from '@codemirror/view';
+import { mac } from '../core/beside';
 import type { TextRange } from '../document/contract';
+import { fieldEntryExtension, graphemeSelection } from './editor';
 import { createOutlineKeyboard } from './keyboard';
 
 function navigationHarness(texts: string[], origins = texts.map(() => 100)) {
   let row = 0;
   let textRange: TextRange | null = null;
-  let state = EditorState.create({
-    doc: texts[row],
-    selection: EditorSelection.cursor(Math.min(10, texts[row]!.length)),
-  });
+  const stateAt = (offset: number) =>
+    EditorState.create({ doc: texts[row], selection: EditorSelection.cursor(offset), extensions: graphemeSelection });
+  let state = stateAt(Math.min(10, texts[row]!.length));
   const view = {
     get state() {
       return state;
     },
     textDirectionAt: () => Direction.LTR,
+    bidiSpans: (line: Line) => [{ from: 0, to: line.length, level: 0, dir: Direction.LTR }],
     moveByChar: (range: SelectionRange, forward: boolean) =>
       EditorSelection.cursor(Math.max(0, Math.min(state.doc.length, range.head + (forward ? 1 : -1)))),
     moveToLineBoundary: (range: SelectionRange, forward: boolean) => {
@@ -35,6 +37,8 @@ function navigationHarness(texts: string[], origins = texts.map(() => 100)) {
       Math.max(0, Math.min(state.doc.length, Math.round((x - origins[row]!) / 10))),
     dispatch: (spec: TransactionSpec) => {
       state = state.update(spec).state;
+      if (textRange?.head.id === String(row))
+        textRange = { anchor: textRange.anchor, head: { id: String(row), offset: state.selection.main.head } };
     },
   } as unknown as EditorView;
   const editor = { id: String(row), view, mode: () => 'insert' };
@@ -48,7 +52,7 @@ function navigationHarness(texts: string[], origins = texts.map(() => 100)) {
     editAt: (id: string, offset: number) => {
       row = Number(id);
       editor.id = id;
-      state = EditorState.create({ doc: texts[row], selection: EditorSelection.cursor(offset) });
+      state = stateAt(offset);
     },
     commitFieldEntry: () => false,
     replaceSelection: () => {},
@@ -69,10 +73,11 @@ function navigationHarness(texts: string[], origins = texts.map(() => 100)) {
     position: () => ({ row, offset: state.selection.main.head }),
     text: () => state.doc.toString(),
     remount: (offset = state.selection.main.head) => {
-      state = EditorState.create({ doc: texts[row], selection: EditorSelection.cursor(offset) });
+      state = stateAt(offset);
     },
     select: (anchor: number, head: number, assoc = 0) => {
-      state = state.update({ selection: EditorSelection.range(anchor, head, undefined, undefined, assoc) }).state;
+      const range = EditorSelection.range(anchor, head, undefined, undefined, assoc);
+      state = state.update({ selection: EditorSelection.create([range]) }).state;
     },
     setRange: (range: TextRange | null) => {
       textRange = range;
@@ -210,6 +215,121 @@ describe('native and cross-row selection ownership', () => {
   });
 });
 
+describe('horizontal character movement', () => {
+  for (const [prefix, symbol] of [
+    ['Smile', '\u{1F600}'],
+    ['x', '\u{1D466}'],
+    ['שלום x', '\u{1D466}'],
+  ] as const) {
+    test(`Left splits before ${symbol} and Shift+Left replaces only it after ${prefix}`, async () => {
+      const text = prefix + symbol;
+      const harness = navigationHarness([text]);
+      // A visual step may land on a valid UTF-16 boundary one letter too far.
+      harness.view.moveByChar = () => EditorSelection.cursor(prefix.length - 1, 1, 0);
+      await harness.press('ArrowLeft');
+      await harness.press('Enter');
+      expect(harness.position().offset).toBe(prefix.length);
+      harness.remount(text.length);
+      await harness.press('ArrowLeft', { shiftKey: true });
+      harness.view.dispatch(harness.view.state.replaceSelection('!'));
+      expect(harness.text()).toBe(`${prefix}!`);
+    });
+  }
+
+  test('Shift+Right stops after the symbol but still steps over a whole field label', async () => {
+    const text = navigationHarness(['x\u{1D466}y']);
+    text.remount(1);
+    text.view.moveByChar = () => EditorSelection.cursor(4, -1, 0);
+    await text.press('ArrowRight', { shiftKey: true });
+    text.view.dispatch(text.view.state.replaceSelection('!'));
+    expect(text.text()).toBe('x!y');
+
+    const field = navigationHarness(['[[area]]']);
+    field.remount(0);
+    field.view.dispatch({ effects: StateEffect.appendConfig.of(fieldEntryExtension(() => 'Area')) });
+    field.view.moveByChar = () => EditorSelection.cursor(8);
+    await field.press('ArrowRight', { shiftKey: true });
+    expect(field.view.state.sliceDoc(field.view.state.selection.main.from, field.view.state.selection.main.to)).toBe(
+      '[[area]]',
+    );
+  });
+});
+
+describe('horizontal row handoff', () => {
+  test('reversing at a mixed visual edge follows the run reached by the previous step', async () => {
+    const harness = navigationHarness(['אבcd']);
+    harness.remount(1);
+    harness.view.moveByChar = (cursor, forward) => {
+      if (!forward) return EditorSelection.cursor(0, -1);
+      return EditorSelection.cursor(cursor.assoc < 0 ? 1 : 3);
+    };
+    // The left edge of the RTL text shares offset 2 with the start of the LTR run.
+    harness.view.moveToLineBoundary = () => EditorSelection.cursor(2, -1);
+    await harness.press('ArrowLeft');
+    expect(harness.position().offset).toBe(2);
+    await harness.press('ArrowRight');
+    expect(harness.position().offset).toBe(1);
+  });
+
+  function middleRow(text: string, from: number, to: number) {
+    const harness = navigationHarness(['Earlier', text, 'Later']);
+    const { view } = harness;
+    const { bidiSpans, moveByChar } = view;
+    view.bidiSpans = line =>
+      line.text !== text
+        ? bidiSpans(line)
+        : ([
+            { from: 0, to: from, level: 0, dir: Direction.LTR },
+            { from, to, level: 1, dir: Direction.RTL },
+            { from: to, to: text.length, level: 0, dir: Direction.LTR },
+          ].filter(span => span.from < span.to) as BidiSpan[]);
+    view.moveByChar = (cursor, forward) => {
+      const rtl = harness.position().row === 1 && (cursor.bidiLevel === 1 || (from === 0 && to === text.length));
+      return moveByChar(cursor, rtl ? !forward : forward);
+    };
+    return harness;
+  }
+
+  for (const [text, from, to] of [
+    ['היום ניפגש בשעה שבע', 0, 19],
+    ['אבcd', 0, 2],
+    ['cdאב', 2, 4],
+    ['Middle', 0, 0],
+  ] as const) {
+    test(`plain arrows enter the visual edges of ${text} in both directions`, async () => {
+      const harness = middleRow(text, from, to);
+      await harness.press('ArrowRight');
+      const left = from === 0 ? to : 0;
+      expect(harness.position()).toEqual({ row: 1, offset: left });
+      await harness.press('ArrowRight');
+      expect(harness.position()).toEqual({ row: 1, offset: left ? left - 1 : 1 });
+      await harness.press('ArrowDown');
+      harness.remount(0);
+      await harness.press('ArrowLeft');
+      const right = to === text.length ? from : text.length;
+      expect(harness.position()).toEqual({ row: 1, offset: right });
+      await harness.press('ArrowLeft');
+      expect(harness.position()).toEqual({ row: 1, offset: right === text.length ? right - 1 : right + 1 });
+    });
+
+    test(`Shift selects just the row break and then one character of ${text}`, async () => {
+      const harness = middleRow(text, from, to);
+      const shift = { shiftKey: true };
+      await harness.press('ArrowRight', shift);
+      expect(harness.range()?.head).toEqual({ id: '1', offset: 0 });
+      await harness.press('ArrowRight', shift);
+      expect(harness.range()).toEqual({ anchor: { id: '0', offset: 7 }, head: { id: '1', offset: 1 } });
+      harness.remount();
+      await harness.press('ArrowDown');
+      harness.remount(0);
+      await harness.press('ArrowLeft', shift);
+      expect(harness.range()?.head).toEqual({ id: '1', offset: text.length });
+      await harness.press('ArrowLeft', shift);
+      expect(harness.range()).toEqual({ anchor: { id: '2', offset: 0 }, head: { id: '1', offset: text.length - 1 } });
+    });
+  }
+});
+
 describe('grapheme deletion', () => {
   for (const cluster of ['क्षि', '👍🏽', 'e\u0301', '👨‍👩‍👧‍👦', '🇮🇳']) {
     test(`Backspace and Delete each remove all of ${cluster}`, async () => {
@@ -238,6 +358,52 @@ test('Enter normalizes an interior caret left by a text write before splitting',
   harness.remount(3);
   harness.keyboard.split(harness.view);
   expect(harness.position()).toEqual({ row: 0, offset: 5 });
+});
+
+test('the tree and retained editor own platform undo and redo, not a nested input', () => {
+  const scroll = {} as HTMLDivElement;
+  const input = {} as HTMLInputElement;
+  const { view } = navigationHarness(['row']);
+  const history: boolean[] = [];
+  let editing = false;
+  const keyboard = createOutlineKeyboard({
+    scroll,
+    props: { active: true, vim: false },
+    editing: () => (editing ? 'row' : null),
+    selected: () => 'row',
+    composition: () => false,
+    textRange: () => null,
+    rowRange: () => null,
+    forgetReferenceSpace: () => false,
+    slashKey: () => false,
+    dateKey: () => false,
+    popupKey: () => false,
+    undo: (redo: boolean) => history.push(redo),
+  } as unknown as Parameters<typeof createOutlineKeyboard>[0]);
+  for (const modifier of mac ? ['metaKey'] : ['ctrlKey', 'metaKey']) {
+    history.length = 0;
+    for (const shiftKey of [false, true]) {
+      let prevented = false;
+      const event = {
+        target: scroll,
+        key: shiftKey ? 'Z' : 'z',
+        shiftKey,
+        [modifier]: true,
+        preventDefault: () => {
+          prevented = true;
+        },
+      } as unknown as KeyboardEvent;
+      editing = false;
+      keyboard.structuralKey({ ...event, target: input });
+      expect(prevented).toBe(false);
+      keyboard.structuralKey(event);
+      expect(prevented).toBe(true);
+      editing = true;
+      expect(keyboard.editorKey(event, view)).toBe(true);
+      expect(keyboard.editorKey({ ...event, altKey: true }, view)).toBe(false);
+    }
+    expect(history).toEqual([false, false, true, true]);
+  }
 });
 
 describe('selected-row syntax sheet shortcut', () => {

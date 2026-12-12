@@ -96,15 +96,31 @@ export function copyQuery(query: Query): Query {
   };
 }
 
-/** A saved note index and its table use the same field grouping. */
-export function noteTableQuery(query: Query): Query {
+/** List and Table share field groups, including type tables that predate note_view. */
+export function noteIndexQuery(query: Query, kind: string): Query {
+  const field = query.group?.key;
+  const grouping = query.note_view?.grouping ?? (field && !field.startsWith('@') ? `field:${field}` : 'letter');
+  return { ...query, note_kind: kind, note_view: { layout: 'index', grouping } };
+}
+
+export function noteTableQuery(query: Query, original?: Query): Query {
   const next = copyQuery(query);
   if (!next.note_view) return next;
   next.note_view.layout = 'table';
   const field = next.note_view.grouping.startsWith('field:') ? next.note_view.grouping.slice(6) : null;
   if (field && next.group?.key !== field) next.group = { key: field, collapsed: [] };
-  else if (!field && query.note_view?.layout === 'index') next.group = undefined;
+  else if (!field && query.note_view?.layout === 'index' && !next.group?.key.startsWith('@')) next.group = undefined;
+  // Visiting List must not narrow a type-only table to notes or mark an untouched view modified.
+  if (original && !original.note_view && (field || next.note_view.grouping === 'letter')) {
+    delete next.note_view;
+    if (!original.note_kind) delete next.note_kind;
+  }
   return next;
+}
+
+/** A saved recipe can refresh an untouched pane, but never replace a draft carried between modes. */
+export function refreshedQuery(current: Query, previous: Query | undefined, next: Query): Query | undefined {
+  return (!previous || queriesEqual(current, previous)) && !queriesEqual(current, next) ? next : undefined;
 }
 
 /** Definition identities used by a recipe, excluding built-in attributes and group values. */

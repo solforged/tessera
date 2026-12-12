@@ -66,6 +66,20 @@ export function initialSelection(query: Query, stored?: DeskSelection): DeskSele
         column: 0,
       };
 }
+/** Follow restored links, not independent edits to the other conditions or the pane's current step. */
+export function restoredSelection(previous: Query, next: Query, current: DeskSelection): DeskSelection {
+  const before = initialSelection(previous);
+  const after = initialSelection(next);
+  const question = before.question === after.question ? current.question : after.question;
+  const position =
+    question === current.question && before.position === after.position ? current.position : after.position;
+  return {
+    question,
+    position,
+    source: question === current.question && position === current.position ? current.source : null,
+    column: !question ? 0 : current.column === 2 && !position ? 1 : current.column,
+  };
+}
 export function rowTarget(row: QueryRow): OpenTarget {
   const block = row.block.block;
   return { kind: 'page', pageId: block.page_id, ...(block.kind === 'block' ? { blockId: block.id } : {}) };

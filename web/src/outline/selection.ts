@@ -1,11 +1,18 @@
 import { batch, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { Accessor, Setter } from 'solid-js';
 import type { Caret } from '../core/contract';
-import type { PageDocument, TextRange } from '../document/contract';
+import type { PageDocument, RowRange, TextRange } from '../document/contract';
 import { mapTextOffset } from '../document/text-patch';
-import type { RowRange } from './context';
 import type { PaneEditor } from './editor';
 import { selectionIds, selectionRoots } from './visibility';
+
+export function rowRangeIds(ids: readonly string[], indices: ReadonlyMap<string, number>, range: RowRange): string[] {
+  // A fresh Shift selection spans the endpoints. Moved rows keep their identities in current visible order.
+  if (range.ids) return range.ids.filter(id => indices.has(id)).sort((a, b) => indices.get(a)! - indices.get(b)!);
+  const a = indices.get(range.anchor) ?? -1;
+  const b = indices.get(range.head) ?? -1;
+  return a < 0 || b < 0 ? [] : ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+}
 
 export interface OutlineSelectionOptions {
   initialCaret: Caret | null;
@@ -67,9 +74,7 @@ export function createOutlineSelection(options: OutlineSelectionOptions) {
   const selectedIds = createMemo(() => {
     const range = rowRange();
     if (!range) return selected() ? [selected()!] : [];
-    const a = options.indices().get(range.anchor) ?? -1;
-    const b = options.indices().get(range.head) ?? -1;
-    return a < 0 || b < 0 ? [] : options.ids().slice(Math.min(a, b), Math.max(a, b) + 1);
+    return rowRangeIds(options.ids(), options.indices(), range);
   });
   const selectedSet = createMemo(() => new Set(selectedIds()));
 

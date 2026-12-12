@@ -46,6 +46,7 @@ fn checks_shown_card(operation: &Operation) -> bool {
         | Operation::MergePage { .. }
         | Operation::Move { .. }
         | Operation::Delete { .. }
+        | Operation::DeleteLeaf { .. }
         | Operation::Restore { .. }
         | Operation::SetArchived { .. }
         | Operation::AddType { .. }
@@ -104,6 +105,7 @@ fn affected_ids(operation: &Operation) -> AffectedIds<'_> {
         | Operation::SetArchived { id, .. }
         | Operation::Move { id, .. }
         | Operation::Delete { id, .. }
+        | Operation::DeleteLeaf { id, .. }
         | Operation::Restore { id, .. } => AffectedIds {
             questions: Some(id),
             relations: Some(id),
@@ -351,6 +353,9 @@ impl Workshop {
             inverse_root: None,
             inverse_bumps: Vec::new(),
         };
+        // Keep guards in the idempotency hash and replica outbox. History and the
+        // applied log record just the ordinary deletes that actually took place.
+        let mut applied = None;
         for (index, operation) in batch.operations.iter().enumerate() {
             engine.op_index = index;
             field_changes.before(&tx, operation)?;
@@ -382,10 +387,22 @@ impl Workshop {
                 }
                 _ => None,
             };
+            let deletions = engine.deletions.len();
             engine
                 .operation(operation, index)
                 .map_err(|error| indexed(error, index))?;
             engine.inverse_root = None;
+            if let Operation::DeleteLeaf { id, revision, .. } = operation {
+                let log = applied.get_or_insert_with(|| batch.operations[..index].to_vec());
+                if engine.deletions.len() > deletions {
+                    log.push(Operation::Delete {
+                        id: id.clone(),
+                        base_revision: *revision,
+                    });
+                }
+            } else if let Some(log) = &mut applied {
+                log.push(operation.clone());
+            }
             if let Some((mut step, revision)) = before {
                 let after = match &step {
                     crate::history::Step::CardHeld { .. } => {
@@ -519,8 +536,21 @@ impl Workshop {
                 serde_json::to_string(&views).expect("view IDs serialize")
             ],
         )?;
+        if let Some(operations) = &applied {
+            tx.execute(
+                "UPDATE changes SET operations = ?1 WHERE seq = ?2",
+                params![
+                    serde_json::to_string(operations).expect("operations serialize"),
+                    seq
+                ],
+            )?;
+        }
         if let Some(history) = history {
-            history.record(&tx, batch, &committed)?;
+            history.record(
+                &tx,
+                applied.as_deref().unwrap_or(&batch.operations),
+                &committed,
+            )?;
         }
         record(&tx, &committed)?;
         crate::reads::record_editor_event(&tx, seq, false)?;
@@ -751,7 +781,9 @@ impl Engine<'_, '_> {
             Operation::Move { .. } => self.apply_move(operation, index),
             Operation::Merge { .. } => self.apply_merge(operation, index),
             Operation::MergePage { .. } => self.apply_merge_page(operation, index),
-            Operation::Delete { .. } => self.apply_delete(operation, index),
+            Operation::Delete { .. } | Operation::DeleteLeaf { .. } => {
+                self.apply_delete(operation, index)
+            }
             Operation::Restore { .. } => self.apply_restore(operation, index),
             Operation::SetFieldKind { .. } => self.apply_set_field_kind(operation, index),
             Operation::SetFieldHide { .. } => self.apply_set_field_hide(operation, index),

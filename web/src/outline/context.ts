@@ -2,7 +2,7 @@ import type { Accessor, JSX, Resource, Setter } from 'solid-js';
 import type { Virtualizer } from '@tanstack/solid-virtual';
 import type { EditorView } from '@codemirror/view';
 import type { FieldDefinition, Fields, RelationKind, TaskState, TaskStatus } from '../api/types';
-import type { Edit, EditResult, PageDocument, TextRange } from '../document/contract';
+import type { Edit, EditResult, PageDocument, RowRange, TextRange } from '../document/contract';
 import type { Caret, Command, Depth } from '../core/contract';
 import type { OutlinePaneProps } from './contract';
 import type { MenuItem } from '../ui/Menu';
@@ -11,11 +11,6 @@ import type { CapabilityKind, CapabilityPopup } from './capabilities';
 import type { FieldEntryConversion } from './source-fields';
 import type { PopupAnchor } from '../ui/Popup';
 import type { Completion } from './completions';
-
-export interface RowRange {
-  anchor: string;
-  head: string;
-}
 
 /** `title` and `context` head a desktop menu; a phone pull-down has no head, so `caption` says in one line what its rows decide. */
 export interface MenuState {

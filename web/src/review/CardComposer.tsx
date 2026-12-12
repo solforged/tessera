@@ -22,7 +22,6 @@ export interface CardComposerProps {
 
 export interface CardComposerBodyProps extends Omit<CardComposerProps, 'anchor' | 'where'> {
   initialText?: string;
-  onTextChange?(text: string): void;
   onBusyChange?(busy: boolean): void;
   /** True while the draft holds text the writer typed. */
   onDirtyChange?(dirty: boolean): void;
@@ -51,7 +50,8 @@ function fit(field: HTMLTextAreaElement) {
 /** A front/back draft laid out like the card it makes: the question in the display voice over a fold, the answer under it,
  * then its keys and Create on a hairline, as in Add to today. */
 export function CardComposerBody(props: CardComposerBodyProps) {
-  const parsed = parseCardText(props.initialText ?? '').cards[0];
+  // Only an untouched syntax capture can bypass forward-card validation. Edited sides are never reparsed as a line.
+  const parsed = !props.restore && props.initialText ? parseCardText(props.initialText).cards[0] : undefined;
   const [front, setFront] = createSignal(props.restore?.front ?? parsed?.front ?? props.initialText ?? '');
   const [back, setBack] = createSignal(props.restore?.back ?? parsed?.back ?? props.initialBack ?? '');
   const [original, setOriginal] = createSignal(parsed ? props.initialText : undefined);
@@ -61,7 +61,6 @@ export function CardComposerBody(props: CardComposerBodyProps) {
   const id = createUniqueId();
   function changed() {
     setOriginal(undefined);
-    props.onTextChange?.(back().trim() ? `${front()} >> ${back()}` : front());
     props.onEdit?.(front(), back());
   }
   let frontField!: HTMLTextAreaElement;

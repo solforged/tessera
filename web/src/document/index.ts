@@ -215,7 +215,7 @@ export class Workshop implements WorkshopClient, DocumentHost {
     // recovered under a Web Lock, rather than depending on restored sessionStorage.
     this.sessionId = options.sessionId ?? ulid();
     this.actorName = `tessera-web:${this.sessionId}`;
-    this.api = createApi(options.baseUrl, this.actorName);
+    this.api = createApi(options.baseUrl, this.actorName, committed => this.reconcileUndo(committed));
     this.subtreeCache = new SubtreeCache(this.api, block => this.publish(block, block.id, false, true));
     const roots = createSignal<readonly Block[]>([]);
     this.roots = roots[0];
@@ -691,13 +691,21 @@ export class Workshop implements WorkshopClient, DocumentHost {
       const savedWrite = write;
       const revision = ack.revisions.find(value => value.id === savedWrite.id)?.revision;
       if (revision === undefined) return null;
+      // Only the frozen batch knows whether this capture created the Reading row or reused it.
+      const under = command.capture?.section?.under;
+      const group =
+        under &&
+        savedWrite.op === 'insert' &&
+        command.operations.some(op => op.op === 'insert' && op.id === savedWrite.parent_id && op.text === under.text)
+          ? ack.revisions.find(value => value.id === savedWrite.parent_id)
+          : undefined;
       return {
         pageId,
         blockId: write.id,
         undo: async () => {
           const operations: Operation[] =
             savedWrite.op === 'insert'
-              ? [{ op: 'delete', id: savedWrite.id, base_revision: revision }]
+              ? [{ op: 'delete_leaf', id: savedWrite.id, revision, optional: false }]
               : [
                   { op: 'edit_text', id: savedWrite.id, base_revision: revision, text: '' },
                   ...(task
@@ -714,6 +722,7 @@ export class Workshop implements WorkshopClient, DocumentHost {
                       ]
                     : []),
                 ];
+          if (group) operations.push({ op: 'delete_leaf', id: group.id, revision: group.revision, optional: true });
           await this.commit(operations, 'Undo capture', [pageId]);
         },
       };
@@ -1643,10 +1652,14 @@ export class Workshop implements WorkshopClient, DocumentHost {
       ack.capabilities = this.acceptCapabilities(ack.capabilities ?? [], ack.seq);
       if (ack.seq < this.workSequence) ack.work_sessions = [];
       this.serviceReached();
-      const deletions = command.operations.filter(operation => operation.op === 'delete');
-      for (let index = 0; index < deletions.length; index++) {
-        const id = deletions[index]!.id;
-        const deletionId = ack.deletions[index];
+      const removed = [...(ack.removed ?? [])];
+      const removedIds = new Set(removed);
+      let deletion = 0;
+      for (const operation of command.operations) {
+        if (operation.op !== 'delete' && operation.op !== 'delete_leaf') continue;
+        const id = operation.id;
+        if (operation.op === 'delete_leaf' && !removedIds.has(id)) continue;
+        const deletionId = ack.deletions[deletion++];
         const revision = ack.revisions.find(value => value.id === id)?.revision;
         if (deletionId && revision !== undefined) {
           const ticket = { deletionId, revision };
@@ -1655,8 +1668,6 @@ export class Workshop implements WorkshopClient, DocumentHost {
         }
       }
       const merges = command.operations.filter(operation => operation.op === 'merge_page');
-      const removed = [...(ack.removed ?? [])];
-      const removedIds = new Set(removed);
       for (const id of removed) this.receiveRemoval(id);
       const blocks = await Promise.all(
         ack.revisions.map(async value => {
@@ -2407,20 +2418,39 @@ export class Workshop implements WorkshopClient, DocumentHost {
     this.observedSequence[1](seq => Math.max(seq, this.seq));
     this.touch();
   }
+  private async reconcileEvent(event: ChangeEvent) {
+    const capabilities = this.acceptCapabilities(event.capabilities ?? [], event.seq);
+    await this.reconcile(
+      event.blocks,
+      event.removed,
+      event.restructured_pages,
+      capabilities,
+      event.actor.kind === 'client' && event.actor.name === 'sync',
+    );
+    await this.outbox?.capabilities(capabilities, event.seq);
+    if (event.work_sessions?.length) await this.refreshWork(event.seq);
+  }
+  /** History Undo has our actor but no optimistic command. Apply its rows without skipping intervening events. */
+  private async reconcileUndo({ seq, revisions, pages }: Committed) {
+    if (this.closed || !revisions.length) return;
+    try {
+      const echo = this.lastChange();
+      const event = echo?.seq === seq ? echo : (await this.api.changes(seq - 1, 1))[0];
+      if (this.closed || event?.seq !== seq) return;
+      await this.reconcileEvent(event);
+      this.touch();
+    } catch (error) {
+      if (!(error instanceof ApiError && error.uncertain)) throw error;
+      // Undo already committed. Recover affected documents on reconnect, not by resending it.
+      for (const id of pages ?? [])
+        if (this.docs.has(id) && !this.recoveryPages.has(id)) this.recoveryPages.set(id, this.seq);
+      this.markOffline();
+      this.scheduleReconnect();
+    }
+  }
   private async change(event: ChangeEvent) {
     if (event.seq <= this.seq) return;
-    if (event.actor.kind !== 'client' || event.actor.name !== this.actorName) {
-      const capabilities = this.acceptCapabilities(event.capabilities ?? [], event.seq);
-      await this.reconcile(
-        event.blocks,
-        event.removed,
-        event.restructured_pages,
-        capabilities,
-        event.actor.kind === 'client' && event.actor.name === 'sync',
-      );
-      await this.outbox?.capabilities(capabilities, event.seq);
-      if (event.work_sessions?.length) await this.refreshWork(event.seq);
-    }
+    if (event.actor.kind !== 'client' || event.actor.name !== this.actorName) await this.reconcileEvent(event);
     if (event.settings?.length) await this.refreshSettings();
     this.seq = event.seq;
     this.observedChange[1]({ ...event, views: event.views ?? [] });
@@ -2666,7 +2696,11 @@ export class Workshop implements WorkshopClient, DocumentHost {
     if (!action) {
       const page = (await this.api.deletedPages()).find(page => page.block.id === pageId);
       if (!page) throw new Error('This note deletion is no longer available to restore.');
-      await this.commit([{ op: 'restore', id: pageId, deletion_id: page.deletion_id, revision: page.block.revision }]);
+      await this.commit(
+        [{ op: 'restore', id: pageId, deletion_id: page.deletion_id, revision: page.block.revision }],
+        undefined,
+        [pageId],
+      );
       return;
     }
     const doc = this.docs.get(pageId)!;

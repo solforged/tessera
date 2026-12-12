@@ -1140,21 +1140,17 @@ export class Document implements PageDocument {
               ? []
               : index.slice(at, index.subtreeEnd(at));
         const after = at < 0 ? null : index.previousSibling(action.id);
-        const snapshots: Snapshot[] = rows.map(row => ({
-          row,
-          block: this.snapshot(row.id, base),
-          manual_types: [
-            ...(base ? (this.baseManualTypes.get(row.id) ?? []) : this.cells.get(row.id)!.state.manual_types),
-          ],
-          capabilities: this.capabilities(row.id, base),
-        }));
-        if (action.id === this.pageId)
-          snapshots.unshift({
-            row: null,
-            block: this.snapshot(action.id, base),
-            manual_types: [],
-            capabilities: this.capabilities(action.id, base),
-          });
+        const capture = (row: Snapshot['row']): Snapshot => {
+          const id = row?.id ?? this.pageId;
+          return {
+            row,
+            block: this.snapshot(id, base),
+            manual_types: [...(base ? (this.baseManualTypes.get(id) ?? []) : this.cells.get(id)!.state.manual_types)],
+            capabilities: this.capabilities(id, base),
+          };
+        };
+        const snapshots = rows.map(capture);
+        if (action.id === this.pageId) snapshots.unshift(capture(null));
         if (at >= 0) index.splice(at, rows.length, []);
         else if (action.id === this.pageId) index.replace([]);
         if (!base)
@@ -1405,8 +1401,11 @@ export class Document implements PageDocument {
       this.conflicts.add(block.id);
       this.resolving.delete(block.id);
       cell.set('revision', block.revision);
-    } else if (!pending) this.put(block);
-    else cell.set('revision', block.revision);
+    } else if (!pending) {
+      // The next keystroke starts from the incoming text, not the typing group it replaced.
+      if (previousText !== block.text && this.undoStack.at(-1)?.typing?.id === block.id) this.lastTextEditAt = 0;
+      this.put(block);
+    } else cell.set('revision', block.revision);
     this.host.publish(this.snapshot(block.id));
     this.conflictVersion[1](value => value + 1);
   }
@@ -2047,6 +2046,42 @@ export class Document implements PageDocument {
         throw new Error('Unsupported source action.');
       }),
     );
+  }
+  rewriteText(id: string, before: string, after: string) {
+    if (before === after || this.status() !== 'ready' || this.block(id)?.text !== before) return;
+    const action: Action = { kind: 'text', id, text: after };
+    const inverse = this.apply(action);
+    this.host.enqueue(this, [action], inverse, null, null, false);
+
+    const point = (at: Caret) => (at.id === id ? { ...at, offset: mapTextOffset(before, after, at.offset) } : at);
+    const caret = (at: HistoryCaret | null): HistoryCaret | null => {
+      if (!at) return null;
+      const range = at.range;
+      return range && (range.anchor.id === id || range.head.id === id)
+        ? { ...point(at), range: { anchor: point(range.anchor), head: point(range.head) } }
+        : point(at);
+    };
+    // Travel rebuilds the opposite direction from what it actually applied. Follow this spelling
+    // through unchanged steps (notably an end-of-line split) up to the edit that changed the text.
+    const amend = (stack: HistoryEntry[], undo: boolean) => {
+      const from = undo ? 'after' : 'before';
+      const to = undo ? 'before' : 'after';
+      for (let i = stack.length - 1; i >= 0; i--) {
+        const entry = stack[i]!;
+        entry[from] = caret(entry[from]);
+        for (const change of undo ? entry.inverse : entry.forward) {
+          if (change.kind === 'delete' && change.id === id) return;
+          if (change.kind !== 'text' || change.id !== id) continue;
+          if (change.expectedText !== before) return;
+          change.expectedText = after;
+          if (change.text !== before) return;
+          change.text = after;
+        }
+        entry[to] = caret(entry[to]);
+      }
+    };
+    amend(this.undoStack, true);
+    amend(this.redoStack, false);
   }
   beginTextCommit(write: (edit: PageDocument['edit']) => EditResult): PendingTextCommit {
     const group: { entry?: HistoryEntry } = {};

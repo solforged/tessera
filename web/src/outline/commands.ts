@@ -789,6 +789,7 @@ export function createOutlineCommands(
       title: 'Insert note above',
       section: 'Editing',
       keys: ['O'],
+      disabledReason: () => (zoom() && selected() === zoom() ? 'Zoom out to insert above this note.' : undefined),
       run: () => {
         const id = selected();
         if (!id) return;

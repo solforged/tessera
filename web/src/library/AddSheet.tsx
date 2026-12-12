@@ -9,7 +9,7 @@ import { Button } from '../ui/Button';
 import { Popup, type PopupPlacement } from '../ui/Popup';
 import { isCoarsePointer } from '../ui/viewport';
 import { DetailsForm } from './DetailsForm';
-import { emptyMetadata } from './details';
+import { emptyMetadata, hasManualDetails } from './details';
 
 /** Creators read as a catalogue line: names in order, editors and translators marked. */
 const roleMarks: Record<ExtractedCreator['role'], string> = { author: '', editor: ' (ed.)', translator: ' (trans.)' };
@@ -69,13 +69,9 @@ export function AddSourceBody(props: AddSourceBodyProps) {
     const current = editing();
     if (current) {
       const metadata = draft() ?? current.metadata;
-      const filled =
-        metadata.creators.some(creator => creator.name.trim()) ||
-        metadata.identifiers.some(value => value.trim()) ||
-        [metadata.title, metadata.subtitle, metadata.published, metadata.publisher, metadata.language].some(value =>
-          value?.trim(),
-        );
-      props.onDraft(filled ? { query: query(), editing: { metadata, coverUrl: current.coverUrl } } : null);
+      props.onDraft(
+        hasManualDetails(metadata) ? { query: query(), editing: { metadata, coverUrl: current.coverUrl } } : null,
+      );
     } else props.onDraft(query().trim() ? { query: query(), editing: null } : null);
   });
   const [sources] = createResource(

@@ -20,6 +20,7 @@ import type { WorkshopClient } from '../document/contract';
 import type { OpenTarget, PaneId, ReaderViewState } from '../core/contract';
 import { createRetained } from '../core/retained';
 import { crossfade } from '../ui/pane-motion';
+import { pendingCaretInput, type PendingCaret } from '../ui/pending-caret';
 import { sourceMetadata } from '../library/details';
 import { formatProgress, highlightLocation } from '../library/query';
 import { createHighlightActions, highlightColors, setLinkedCitation } from '../library/highlights';
@@ -94,6 +95,11 @@ type ReaderPopup =
   | { kind: 'note'; anchor: HTMLElement; text: string; loading: boolean; ordinal?: number; locator?: string }
   | { kind: 'menu'; anchor: HTMLElement; items: MenuItem[]; Header?: HighlightMenu['Header'] };
 type SelectionToolbar = PassageSelection & { rect: DOMRect; rects: DOMRect[]; snapshotId: string };
+type AnnotationInput = {
+  pending: PendingCaret;
+  noteId?: string;
+  composerText?: string;
+};
 const prose: Partial<Record<Passage['kind'], true>> = { paragraph: true, quote: true, list_item: true };
 
 export function ReaderPane(props: ReaderPaneProps) {
@@ -1157,8 +1163,15 @@ export function ReaderPane(props: ReaderPaneProps) {
     }
   }
 
+  let annotation: AnnotationInput | undefined;
+  function cancelAnnotation() {
+    annotation?.pending();
+    annotation = undefined;
+  }
+  onCleanup(cancelAnnotation);
   createEffect(() => {
     if (props.active) return;
+    cancelAnnotation();
     setSelection(null);
     const dom = window.getSelection();
     if (dom?.anchorNode && scroll?.contains(dom.anchorNode)) dom.removeAllRanges();
@@ -1354,7 +1367,27 @@ export function ReaderPane(props: ReaderPaneProps) {
     }
   }
 
-  async function highlight(withNote: boolean, color: Citation['color'] = null) {
+  function prepareAnnotation(origin: EventTarget | null) {
+    const compose = matchesCoarsePointer();
+    const input: AnnotationInput = {
+      composerText: compose ? '' : undefined,
+      pending: pendingCaretInput.prepare({
+        ownsTarget: target => target === origin,
+        onBind: id => {
+          if (id !== input.noteId) return false;
+          // Opening the child can deactivate or replace this reader. The shell owns the caret now.
+          annotation = undefined;
+          return true;
+        },
+        // The touch composer reads the child's local text rather than mounting a CodeMirror caret.
+        onText: compose ? text => (input.composerText = text) : undefined,
+      }),
+    };
+    annotation = input;
+    return input;
+  }
+
+  async function highlight(withNote: boolean, color: Citation['color'] = null, input?: AnnotationInput) {
     const value = selection();
     if (!value || value.blockedReason || editing()) return;
     setEditing(true);
@@ -1365,8 +1398,9 @@ export function ReaderPane(props: ReaderPaneProps) {
     try {
       const plan = await prepareMerges(value, color),
         range = plan.selectedRange!;
-      if (withNote && matchesCoarsePointer())
-        await Promise.all([loadPage(range.first), loadPage(range.last), loadPage(range.last + 1)]);
+      const compose = withNote && (input ? input.composerText !== undefined : matchesCoarsePointer());
+      if (compose) await Promise.all([loadPage(range.first), loadPage(range.last), loadPage(range.last + 1)]);
+      if (input?.pending.signal.aborted) return;
       const citationId = plan.merges[0]?.citation.id ?? ulid();
       const result = plan.merges.length
         ? doc.edit({ kind: 'mergeHighlights', merges: plan.merges, note: withNote })
@@ -1392,22 +1426,31 @@ export function ReaderPane(props: ReaderPaneProps) {
         return;
       }
       const highlightId = plan.merges[0]?.citation.block_id ?? result.created[0]!;
-      await doc.flush();
-      if (!disposed) {
+      const show = () => {
         setSelection(null);
         window.getSelection()?.removeAllRanges();
-        if (withNote && matchesCoarsePointer()) {
+        if (compose) {
+          const noteId = result.caret!.id;
+          if (input?.composerText) {
+            const written = doc.edit({ kind: 'text', id: noteId, text: input.composerText });
+            if (!written.ok) throw new Error(written.reason);
+          }
+          if (input) cancelAnnotation();
           composedCitation = citationId;
-          setComposing(noteDraft(range, result.created.at(-1)!));
+          setComposing(noteDraft(range, noteId));
         } else {
           drawInk(citationId);
-          if (withNote)
-            props.onOpen(
-              { kind: 'page', pageId: sourceId, blockId: highlightId, caretId: result.created.at(-1) },
-              true,
-            );
+          if (withNote) {
+            const caretId = result.caret!.id;
+            if (input) input.noteId = caretId;
+            props.onOpen({ kind: 'page', pageId: sourceId, blockId: highlightId, caretId }, true);
+          }
         }
-      }
+      };
+      // N's child already exists in the shared document. Don't wait for the service to give it focus.
+      if (input) show();
+      await doc.flush();
+      if (!disposed && !input) show();
     } catch (reason) {
       if (!disposed) setEditError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -1838,7 +1881,7 @@ export function ReaderPane(props: ReaderPaneProps) {
   };
 
   const selectionKey = (event: KeyboardEvent) => {
-    if (readerKeyBlocked(event) || (!selection() && !keyboardPending)) return;
+    if (readerKeyBlocked(event) || event.keyCode === 229 || (!selection() && !keyboardPending)) return;
     const key = event.key.toLowerCase();
     const color = /^[1-5]$/.test(key) ? highlightColors[Number(key) - 1] : undefined;
     if (key === 'h' || key === 'n' || color) {
@@ -1846,9 +1889,19 @@ export function ReaderPane(props: ReaderPaneProps) {
       event.stopImmediatePropagation();
       const epoch = generation,
         token = keyboardVersion;
+      // Claim the very next key, even when a keyboard selection is still settling ahead of N.
+      const input = key === 'n' && !selection()?.blockedReason ? prepareAnnotation(event.target) : undefined;
       keyboardQueue = keyboardQueue.then(async () => {
-        if (!disposed && epoch === generation && token === keyboardVersion && props.active && !popup())
-          await highlight(key === 'n', color);
+        if (
+          !disposed &&
+          epoch === generation &&
+          token === keyboardVersion &&
+          props.active &&
+          !popup() &&
+          !input?.pending.signal.aborted
+        )
+          await highlight(key === 'n', color, input);
+        if (input && annotation === input) cancelAnnotation();
       });
     } else if (event.key === 'Escape') {
       event.preventDefault();

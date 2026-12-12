@@ -10,6 +10,7 @@ import {
   initialSelection,
   linkedQuery,
   positionLocators,
+  restoredSelection,
   updateColumn,
 } from './query';
 
@@ -37,6 +38,31 @@ test('desk edits and linking preserve the other columns and copy nested recipes'
   expect(queryFieldIds(next)).toEqual(['gist']);
   expect(remapQueryField(next, 'gist', 'summary').desk!.positions.filters[1]!.field).toBe('summary');
   expect(removeQueryField(next, 'gist').desk!.positions.filters).toEqual(query.desk!.positions.filters);
+});
+
+test('replaying desk links follows the saved holder and returns to a reachable step', () => {
+  const desk = deskQuery('question');
+  const holder = (id: string) => updateColumn(desk, 2, linkedQuery(columnQuery(desk, 2), '@cited_in', id));
+  const seneca = holder('Seneca');
+  const aurelius = holder('Aurelius');
+  const selected = { ...initialSelection(aurelius), source: 'Meditations', column: 2 as const };
+  const undo = restoredSelection(aurelius, seneca, selected);
+  expect(undo).toEqual({ question: 'question', position: 'Seneca', source: null, column: 2 });
+  expect(initialSelection(seneca, undo)).toEqual(undo);
+  expect(restoredSelection(seneca, aurelius, undo).position).toBe('Aurelius');
+  const branch = deskQuery('branch');
+  const back = restoredSelection(seneca, branch, undo);
+  expect(back).toEqual({ question: 'branch', position: null, source: null, column: 1 });
+  expect(restoredSelection(branch, deskQuery(), back).column).toBe(0);
+});
+
+test('replaying unrelated edits keeps a deliberately independent Question condition and parent selection', () => {
+  const selected = initialSelection(deskQuery('parent'));
+  const manual = deskQuery('branch');
+  const next = updateColumn(manual, 2, { ...columnQuery(manual, 2), text: 'Read' });
+  expect(restoredSelection(manual, next, selected)).toEqual(selected);
+  expect(initialSelection(next, selected).question).toBe('parent');
+  expect(columnQuery(next, 1).filters).toEqual([{ field: '@question', op: 'is', value: 'branch' }]);
 });
 
 test('restored cited-in labels resolve reference titles before and after position rows load', () => {

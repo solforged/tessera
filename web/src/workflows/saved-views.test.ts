@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
 import type * as Solid from 'solid-js';
-import type { Operation, Topic } from '../api/types';
+import type { Committed, Operation, Query, Topic } from '../api/types';
+import type { SavedViewRecord } from './saved-view-controller';
 
 // Dynamic imports are intentional here: mock Solid's SSR boundary before loading its consumers.
 const browserEntry = 'solid-js/dist/solid.js';
@@ -8,7 +9,8 @@ const solid = (await import(browserEntry)) as typeof Solid;
 mock.module('solid-js', () => solid);
 const { createRoot, createSignal } = await import('solid-js');
 const { createTopicQuery } = await import('../ui/loading');
-const { createSavedViewController } = await import('./saved-view-controller');
+const { createSavedQueryDraft, createSavedViewController } = await import('./saved-view-controller');
+const { deskQuery } = await import('../desk/query');
 
 function fakeWorkshop() {
   const [seq, setSeq] = createSignal(0);
@@ -97,6 +99,93 @@ describe('createTopicQuery', () => {
       dispose();
       expect(signals.at(-1)!.aborted).toBe(true);
     }
+  });
+});
+
+describe('saved query drafts', () => {
+  const initial = { id: 'desk', name: 'Reading', revision: 1, query: { ...deskQuery('q'), text: 'guided' } };
+
+  function session() {
+    const store = new Map<string, SavedViewRecord<Query>>([[initial.id, initial]]);
+    const workshop = {
+      async commit(operations: readonly Operation[]) {
+        const op = operations[0]!;
+        if (op.op !== 'save_view' && op.op !== 'delete_view') throw new Error('Expected a view operation');
+        if ((store.get(op.id)?.revision ?? null) !== op.base_revision) throw new Error('Revision conflict');
+        const revision = (op.base_revision ?? 0) + 1;
+        if (op.op === 'delete_view') store.delete(op.id);
+        else store.set(op.id, { id: op.id, name: op.name, query: op.query, revision });
+        return { views: [{ id: op.id, revision }] } as Committed;
+      },
+    };
+    const open = (value: Query = initial.query, draftRevision?: number | null) => {
+      const [query, edit] = createSignal(value);
+      const draft = createSavedQueryDraft({ workshop, query, draftRevision, restore: edit });
+      draft.receive(store.get(initial.id)!);
+      return { ...draft, query, edit };
+    };
+    return { open, store };
+  }
+
+  test('a refreshed or reopened dirty desk cannot replace newer filters, but can save its own copy', async () => {
+    const { open, store } = session();
+    const wide = open();
+    const narrow = open();
+    wide.edit({ ...wide.query(), text: 'guided reading' });
+    const filters = narrow.query().desk!;
+    narrow.edit({ ...narrow.query(), desk: { ...filters, sources: { ...filters.sources, text: 'Read a Book' } } });
+    await narrow.save();
+    await expect(wide.save()).rejects.toThrow('Revision conflict');
+    wide.receive(store.get(initial.id)!);
+    await expect(wide.save()).rejects.toThrow('changed elsewhere');
+    const back = open(wide.query(), wide.draftRevision());
+    await expect(back.save()).rejects.toThrow('changed elsewhere');
+    await back.save('My copy');
+    expect(store.get(back.saved()!.id)?.query.text).toBe('guided reading');
+    expect(store.get(initial.id)?.query.desk?.sources.text).toBe('Read a Book');
+    expect(store.get(initial.id)?.query.text).toBe('guided');
+  });
+
+  test('clean refresh follows other saves without giving Undo permission to replace them', async () => {
+    const { open, store } = session();
+    const first = open();
+    first.edit({ ...first.query(), text: 'Letters' });
+    await first.save();
+    const second = open(first.query());
+    second.edit({ ...second.query(), text: 'Letters from' });
+    await second.save();
+    await expect(first.replay()).rejects.toThrow('Revision conflict');
+    expect(first.query().text).toBe('Letters');
+    first.receive(store.get(initial.id)!);
+    expect(first.query().text).toBe('Letters from');
+    await expect(first.replay()).rejects.toThrow('changed elsewhere');
+    expect(store.get(initial.id)?.query.text).toBe('Letters from');
+  });
+
+  test('a retained draft can still save against its own base, undo and redo each acknowledged revision', async () => {
+    const { open, store } = session();
+    const desk = open({ ...initial.query, text: 'guided reading' }, initial.revision);
+    await desk.save();
+    await desk.replay();
+    expect(store.get(initial.id)?.query.text).toBe('guided');
+    await desk.replay();
+    expect(store.get(initial.id)?.query.text).toBe('guided reading');
+    await desk.replay();
+    expect(desk.query().text).toBe('guided');
+  });
+
+  test('undoing creation checks the created revision, including after a delete and recreate', async () => {
+    const { open, store } = session();
+    const desk = open();
+    await desk.save('New desk');
+    const id = desk.saved()!.id;
+    await desk.replay();
+    expect(store.has(id)).toBe(false);
+    await desk.replay();
+    expect(store.get(id)?.name).toBe('New desk');
+    store.set(id, { ...store.get(id)!, name: 'Renamed elsewhere', revision: 2 });
+    await expect(desk.replay()).rejects.toThrow('Revision conflict');
+    expect(store.get(id)?.name).toBe('Renamed elsewhere');
   });
 });
 

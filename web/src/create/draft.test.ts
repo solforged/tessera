@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import type { Block, FieldDefinition } from '../api/types';
 import type { WorkshopClient } from '../document/contract';
-import { draftFieldOperations, draftFieldRows } from './draft';
+import { defaultTodayTemplate } from '../tasks/today-template';
+import { blankDraftFields, draftFieldOperations, draftFieldRows, draftInto, draftKind, hasDraftFields } from './draft';
+import { blankCapture, type CreateInto } from './request';
 
 const block = (id: string, parent_id: string, text: string, archived = false): Block => ({
   id,
@@ -17,6 +19,42 @@ const block = (id: string, parent_id: string, text: string, archived = false): B
 });
 const role: FieldDefinition = { id: 'role', name: 'Role', kind: 'text', revision: 1, options: [], targets: [] };
 const workshop = {} as WorkshopClient;
+
+describe('creation intent', () => {
+  test('a stripped task prefix keeps a plain date suffix in Task without changing the chosen section', () => {
+    const kind = draftKind(blankCapture(), 'Buy wall anchors tomorrow', 'link', true);
+    expect(kind).toBe('task');
+    expect(draftInto(kind, { kind: 'journal', section: 'notes' }, defaultTodayTemplate)).toEqual({
+      kind: 'journal',
+      section: 'notes',
+    });
+    expect(draftKind(blankCapture(), 'Buy wall anchors tomorrow', 'link')).toBe('note');
+  });
+
+  test('New card keeps a question in Front while neutral capture still infers questions and cards', () => {
+    const prompt = 'Who wrote Meditations?';
+    expect(draftKind({ kind: 'card', text: '' }, prompt, 'link')).toBe('card');
+    expect(draftKind(blankCapture(), prompt, 'link')).toBe('question');
+    expect(draftKind(blankCapture(), 'Current scheduler <> FSRS', 'link')).toBe('card');
+  });
+
+  test('a link from New note uses the configured capture section without losing a page preference', () => {
+    const template = { ...defaultTodayTemplate, capture: 'reading' };
+    const into: CreateInto = { kind: 'page' };
+    const kind = draftKind({ kind: 'note', text: '', into }, 'https://example.org/', template.links);
+    expect(draftInto(kind, into, template)).toEqual({ kind: 'journal', section: 'reading' });
+    expect(draftInto('note', into, template)).toEqual({ kind: 'page' });
+    expect(draftInto('card', { kind: 'under', pageId: 'topic' }, template)).toEqual({ kind: 'under', pageId: 'topic' });
+  });
+
+  test('field-only drafts count as writing until the values are cleared', () => {
+    const empty = blankDraftFields();
+    expect(hasDraftFields({ ...empty, values: { where: { text: 'Library' } } })).toBe(true);
+    expect(hasDraftFields({ ...empty, values: { where: { text: ' ' } } })).toBe(false);
+    expect(hasDraftFields({ ...empty, question: { ...empty.question, parent: 'other' } })).toBe(true);
+    expect(hasDraftFields({ ...empty, deadline: '2026-12-13' })).toBe(true);
+  });
+});
 
 describe('creation field writes', () => {
   test('keeps existing values even when an earlier duplicate entry is empty', async () => {

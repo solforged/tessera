@@ -3,6 +3,8 @@ import type { Block, FieldDefinition } from '../api/types';
 import type { WorkshopClient, PageDocument, SourceDetailsEdit } from '../document/contract';
 import {
   derivedSourceSiglum,
+  emptyMetadata,
+  hasManualDetails,
   saveSourceField,
   similarPages,
   sourceFieldValue,
@@ -38,6 +40,14 @@ describe('similarPages', () => {
     expect(titles('Plato', people)).toEqual([]);
     expect(titles('Aurelius', [page('Marcus Aurelius', 'journal'), page('Marcus Aurelius', 'page', true)])).toEqual([]);
   });
+});
+
+test('manual catalogue drafts keep partial journal details without requiring a title', () => {
+  const blank = emptyMetadata();
+  expect(hasManualDetails({ ...blank, volume: '14' })).toBe(true);
+  expect(hasManualDetails({ ...blank, issue: '7' })).toBe(true);
+  expect(hasManualDetails({ ...blank, page_range: '205-211' })).toBe(true);
+  expect(hasManualDetails({ ...blank, page_range: ' ', creators: [{ name: '', role: 'author' }] })).toBe(false);
 });
 
 describe('source field validation', () => {

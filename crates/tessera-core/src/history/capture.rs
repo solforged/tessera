@@ -23,6 +23,7 @@ pub(crate) fn undo_support(operation: &Operation) -> UndoSupport {
         | Operation::SetHeading { .. }
         | Operation::Move { .. }
         | Operation::Delete { .. }
+        | Operation::DeleteLeaf { .. }
         | Operation::Restore { .. }
         | Operation::SetTask { .. }
         | Operation::RestoreTaskState { .. }
@@ -108,7 +109,8 @@ pub(crate) fn needs_inverse_targets(operation: &Operation) -> bool {
     match operation {
         Operation::Move { .. } | Operation::Delete { .. } | Operation::Restore { .. } => true,
         // Other writes do not move an existing subtree under a captured inverse.
-        Operation::SettleSyncCopy { .. }
+        Operation::DeleteLeaf { .. }
+        | Operation::SettleSyncCopy { .. }
         | Operation::SettleSyncRejection { .. }
         | Operation::SetSource { .. }
         | Operation::AttachSnapshot { .. }
@@ -215,6 +217,7 @@ impl Capture {
             Operation::EditText { id, .. }
             | Operation::SetHeading { id, .. }
             | Operation::Delete { id, .. }
+            | Operation::DeleteLeaf { id, .. }
             | Operation::Restore { id, .. } => {
                 if self.inserted_ids.contains(id) {
                     return Ok(None);
@@ -229,7 +232,7 @@ impl Capture {
                         id: id.clone(),
                         heading: row.block.heading,
                     },
-                    Operation::Delete { .. } => Step::Restore {
+                    Operation::Delete { .. } | Operation::DeleteLeaf { .. } => Step::Restore {
                         id: id.clone(),
                         deletion_id: None,
                     },
@@ -529,7 +532,7 @@ impl Capture {
     pub(crate) fn record(
         mut self,
         tx: &Transaction,
-        batch: &Batch,
+        applied: &[Operation],
         committed: &Committed,
     ) -> Result<()> {
         // Several saves of one deck still restore its state before the batch.
@@ -617,20 +620,18 @@ impl Capture {
             .as_ref()
             .filter(|pages| pages.len() == 1)
             .map(|pages| &pages[0]);
-        let count = batch.operations.len();
-        let verb = if batch
-            .operations
+        let count = applied.len();
+        let verb = if applied
             .iter()
             .all(|op| matches!(op, Operation::Delete { .. }))
         {
             "Deleted"
-        } else if batch
-            .operations
+        } else if applied
             .iter()
             .all(|op| matches!(op, Operation::Move { .. }))
         {
             "Moved"
-        } else if batch.operations.iter().all(|op| {
+        } else if applied.iter().all(|op| {
             matches!(
                 op,
                 Operation::CreatePage { .. }

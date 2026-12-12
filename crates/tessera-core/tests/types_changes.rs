@@ -1202,6 +1202,138 @@ fn manual_membership_survives_subtree_tombstone_and_restore() {
 }
 
 #[test]
+fn restoring_a_note_recovers_its_pruned_types_but_not_an_explicitly_deleted_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    apply(
+        &mut nb,
+        vec![
+            page(1, "A thesis"),
+            add_type(1, 1, "Thesis"),
+            add_type(1, 2, "Stacklet"),
+            add_type(1, 3, "Retired"),
+            insert(10, 1, "Evidence"),
+            add_type(10, 1, "Excerpt"),
+        ],
+    );
+    let stacklet = nb.page_by_title("Stacklet").unwrap().unwrap();
+    let excerpt = nb.page_by_title("Excerpt").unwrap().unwrap();
+    let retired = nb.page_by_title("Retired").unwrap().unwrap();
+    apply(
+        &mut nb,
+        vec![Operation::Delete {
+            id: retired.id.clone(),
+            base_revision: retired.revision,
+        }],
+    );
+    let kinds = nb.note_kinds(&id(1)).unwrap();
+    apply(&mut nb, vec![delete(1, 4)]);
+    drop(nb);
+
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    assert!(nb.page_by_title("Stacklet").unwrap().is_none());
+    assert!(nb.page_by_title("Excerpt").unwrap().is_none());
+    assert!(nb.members(&stacklet.id, 10).unwrap().is_empty());
+    let deleted = nb.deleted_pages().unwrap();
+    assert_eq!(deleted.len(), 2);
+    let ticket = deleted.iter().find(|p| p.block.id == id(1)).unwrap();
+    let receipt = apply(
+        &mut nb,
+        vec![restore(1, ticket.block.revision, &ticket.deletion_id)],
+    );
+    assert!(receipt.pages.unwrap().contains(&stacklet.id));
+    drop(nb);
+
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    let view = nb.page(&id(1)).unwrap();
+    assert_eq!(view.root_manual_types, ["Stacklet", "Thesis"]);
+    assert_eq!(view.rows[0].block.text, "Evidence");
+    assert_eq!(view.rows[0].manual_types, ["Excerpt"]);
+    assert_eq!(nb.note_kinds(&id(1)).unwrap(), kinds);
+    assert_eq!(nb.members(&excerpt.id, 10).unwrap()[0].block.id, id(10));
+    assert!(nb.block(&retired.id).is_err());
+    assert!(nb.check(false).unwrap().ok);
+    apply(&mut nb, vec![page(2, "Second"), add_type(2, 1, "Stacklet")]);
+    assert_eq!(nb.type_info(&stacklet.id).unwrap().members, 2);
+}
+
+#[test]
+fn undo_recovers_unique_and_shared_kinds_in_either_deletion_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    apply(
+        &mut nb,
+        vec![
+            page(1, "One"),
+            page(2, "Two"),
+            add_type(1, 1, "Stream"),
+            add_type(2, 1, "Stream"),
+            add_type(1, 2, "Vellum"),
+        ],
+    );
+    let kinds = nb.note_kinds(&id(1)).unwrap();
+    let stream = nb.page_by_title("Stream").unwrap().unwrap();
+    let first = apply(&mut nb, vec![delete(1, 3)]);
+    assert_eq!(nb.members(&stream.id, 10).unwrap()[0].block.id, id(2));
+    assert!(nb.page_by_title("Vellum").unwrap().is_none());
+    nb.undo_change(first.seq, &Actor::Person).unwrap();
+    assert_eq!(nb.note_kinds(&id(1)).unwrap(), kinds);
+    assert_eq!(nb.type_info(&stream.id).unwrap().members, 2);
+
+    let second = apply(&mut nb, vec![delete(2, 2)]);
+    let revision = nb.block(&id(1)).unwrap().revision;
+    let again = apply(&mut nb, vec![delete(1, revision)]);
+    assert!(nb.page_by_title("Stream").unwrap().is_none());
+    nb.undo_change(second.seq, &Actor::Person).unwrap();
+    assert_eq!(nb.type_info(&stream.id).unwrap().members, 1);
+    assert_eq!(nb.members(&stream.id, 10).unwrap()[0].block.id, id(2));
+    assert!(nb.block(&id(1)).is_err());
+
+    apply(&mut nb, vec![restore(1, revision + 1, &again.deletions[0])]);
+    assert_eq!(nb.note_kinds(&id(1)).unwrap(), kinds);
+    assert_eq!(nb.type_info(&stream.id).unwrap().members, 2);
+    assert!(nb.check(false).unwrap().ok);
+}
+
+#[test]
+fn a_restore_batch_can_also_name_a_pruned_tag_after_its_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    apply(
+        &mut nb,
+        vec![
+            page(1, "Notes"),
+            add_type(1, 1, "Stacklet"),
+            insert(10, 1, "Read #Stacklet #Excerpt"),
+            insert(11, 1, "Retire #Draft"),
+        ],
+    );
+    let stacklet = nb.page_by_title("Stacklet").unwrap().unwrap();
+    let excerpt = nb.page_by_title("Excerpt").unwrap().unwrap();
+    let deleted = apply(&mut nb, vec![edit(11, 1, "Retired"), delete(1, 2)]);
+    let ticket = deleted
+        .pruned_pages
+        .iter()
+        .find(|p| p.id == stacklet.id)
+        .unwrap();
+    apply(
+        &mut nb,
+        vec![
+            restore(1, 3, &deleted.deletions[0]),
+            Operation::Restore {
+                id: ticket.id.clone(),
+                revision: ticket.revision,
+                deletion_id: ticket.deletion_id.clone(),
+            },
+        ],
+    );
+    assert_eq!(nb.type_info(&stacklet.id).unwrap().members, 2);
+    assert_eq!(nb.members(&excerpt.id, 10).unwrap()[0].block.id, id(10));
+    assert!(nb.page_by_title("Draft").unwrap().is_none());
+    assert!(nb.check(false).unwrap().ok);
+}
+
+#[test]
 fn manual_membership_uses_explicit_later_page_and_validates_tag_titles() {
     let dir = tempfile::tempdir().unwrap();
     let mut nb = Workshop::open(dir.path()).unwrap();

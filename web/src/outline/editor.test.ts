@@ -139,6 +139,22 @@ describe('extended grapheme selection boundaries', () => {
     });
   }
 
+  test('reversing Shift inside a supplementary character contracts the selection in either direction', () => {
+    for (const [anchor, head] of [
+      [1, 3],
+      [3, 1],
+    ] as const) {
+      const state = EditorState.create({
+        doc: 'A\u{1D466}B',
+        selection: { anchor, head },
+        extensions: graphemeSelection,
+      });
+      const next = state.update({ selection: { anchor, head: 2 }, userEvent: 'select.keyboard' }).state;
+      expect(next.selection.main.empty).toBe(true);
+      expect(next.selection.main.head).toBe(anchor);
+    }
+  });
+
   test('composition text is not rewritten while it is being authored', () => {
     const state = EditorState.create({ doc: 'AB', selection: { anchor: 1 }, extensions: graphemeSelection });
     const next = state.update({ changes: { from: 1, insert: 'क्' }, selection: { anchor: 2 } }).state;

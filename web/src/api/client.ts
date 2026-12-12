@@ -409,7 +409,11 @@ type NativeMethod =
   | 'pairingStatus'
   | 'cancelPairing';
 
-export function createApi(base = '', actorName = `tessera-web:${ulid()}`): ApiClient {
+export function createApi(
+  base = '',
+  actorName = `tessera-web:${ulid()}`,
+  onUndo?: (committed: Committed) => Promise<void>,
+): ApiClient {
   const get = <T>(path: string, signal?: AbortSignal) => request<T>(base, 'GET', path, undefined, signal);
   const agentRequest = <T>(
     method: 'GET' | 'PUT' | 'POST',
@@ -464,14 +468,17 @@ export function createApi(base = '', actorName = `tessera-web:${ulid()}`): ApiCl
       : {}),
     history: async (limit = 50, before?: number, signal?: AbortSignal) =>
       (await get<HistoryResponse>(`/history${query({ limit, before })}`, signal)).entries,
-    undoChange: (seq: number, signal?: AbortSignal) =>
-      request<UndoReceipt>(
+    undoChange: async (seq: number, signal?: AbortSignal) => {
+      const receipt = await request<UndoReceipt>(
         base,
         'POST',
         `/history/${seq}/undo`,
         { actor: { kind: 'client', name: actorName } },
         signal,
-      ),
+      );
+      if (onUndo) await onUndo(receipt.committed);
+      return receipt;
+    },
     agentProviders: (signal?: AbortSignal) =>
       agentRequest<AgentProviders>('GET', '/agent/providers', undefined, signal),
     saveAgentProviders: (body: SaveAgentProviders, signal?: AbortSignal) =>

@@ -22,7 +22,7 @@ export function FieldPicker(props: {
   templateLabel?: string;
   exclude?: ReadonlySet<string>;
   onPick(field: FieldDefinition): void;
-  onCreate?(name: string, kind: FieldKind): void;
+  onCreate?(name: string, kind: FieldKind, source: EventTarget | null): void;
   onDismiss(): void;
 }) {
   const [query, setQuery] = createSignal('');
@@ -75,12 +75,12 @@ export function FieldPicker(props: {
                   : undefined
               : undefined
           }
-          onPick={row =>
+          onPick={(row, event) =>
             row.kind === 'field'
               ? props.onPick(row.field)
               : row.kind === 'as'
                 ? setCreating(row.name)
-                : props.onCreate?.(row.name, 'text')
+                : props.onCreate?.(row.name, 'text', event.target)
           }
           onDismiss={props.onDismiss}
           row={row =>
@@ -116,9 +116,9 @@ export function FieldPicker(props: {
             ...fieldKinds.map((kind, index) => ({
               label: kindLabels[kind],
               divider: index === 0,
-              action: () => {
+              action: (event?: KeyboardEvent | MouseEvent) => {
                 props.onDismiss();
-                props.onCreate?.(name, kind);
+                props.onCreate?.(name, kind, event?.target ?? null);
               },
             })),
           ]}

@@ -85,7 +85,7 @@ export function Pane(props: {
   noteKind?: IndexKind;
   besideReason?: string;
   onActivate(): void;
-  onOpen(target: OpenTarget, beside: boolean): void;
+  onOpen(target: OpenTarget, beside: boolean, restore?: PaneView): void;
   onTargetChange(target: OpenTarget): void;
   onPageBeside(): void;
   onViewChange(view: PaneView): void;
@@ -697,8 +697,8 @@ export function Pane(props: {
                     active={props.active}
                     onActivate={props.onActivate}
                     onCreate={workshop.onCreate}
-                    onOpen={(target, beside) => {
-                      if (generation === props.session().generation) props.onOpen(target, beside);
+                    onOpen={(target, beside, restore) => {
+                      if (generation === props.session().generation) props.onOpen(target, beside, restore);
                     }}
                     onTargetChange={target => {
                       if (generation === props.session().generation) props.onTargetChange(target);
@@ -862,6 +862,7 @@ export function Pane(props: {
                   {target => (
                     <IndexPane
                       kindKey={target().key}
+                      targetQuery={target().query}
                       neighbour={props.neighbour}
                       kind={props.noteKind}
                       view={snapshotView(current().view) as IndexViewState}
@@ -871,8 +872,8 @@ export function Pane(props: {
                       onNewAction={action => {
                         if (generation === props.session().generation) setKindCreate(action);
                       }}
-                      onOpen={(next, beside) => {
-                        if (generation === props.session().generation) props.onOpen(next, beside);
+                      onOpen={(next, beside, restore) => {
+                        if (generation === props.session().generation) props.onOpen(next, beside, restore);
                       }}
                       onViewChange={view => {
                         if (generation === props.session().generation) props.onViewChange(view);

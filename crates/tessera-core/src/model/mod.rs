@@ -240,6 +240,14 @@ pub enum Operation {
         id: String,
         base_revision: i64,
     },
+    /// Delete only a childless row at the exact revision the caller wrote.
+    /// Like Restore, the revision is not a base to rebase on another device.
+    /// Optional cleanup skips a changed or occupied row rather than failing the batch.
+    DeleteLeaf {
+        id: String,
+        revision: i64,
+        optional: bool,
+    },
     /// Bring back exactly the rows that `deletion_id` tombstoned in this
     /// block's subtree. `revision` is the block's revision after deletion.
     Restore {

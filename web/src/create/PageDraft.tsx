@@ -7,7 +7,7 @@ import type { OpenTarget } from '../core/contract';
 import { Button } from '../ui/Button';
 import type { CreateKind } from './request';
 import { DraftFields } from './DraftFields';
-import { blankDraftFields, createPageDraft } from './draft';
+import { createPageDraft, type DraftFieldsState } from './draft';
 import { foldName } from '../outline/names';
 import { titleKey } from '../document/title-key';
 import { kindNoun } from './kinds';
@@ -33,9 +33,12 @@ export function PageDraft(props: {
   noteKind?: NoteKind;
   text: string;
   gist: string;
+  fields: DraftFieldsState;
   sheet: boolean;
   onTextChange(text: string): void;
   onGistChange(text: string): void;
+  onFieldsChange(fields: DraftFieldsState): void;
+  onBusyChange(busy: boolean): void;
   onDismiss(): void;
   onCreated?(pageId: string): void;
   onOpen(target: OpenTarget, beside: boolean): void;
@@ -45,7 +48,6 @@ export function PageDraft(props: {
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
-  const [fields, setFields] = createSignal(blankDraftFields());
   const id = createUniqueId();
   let title!: HTMLTextAreaElement;
   let gistInput: HTMLTextAreaElement | undefined;
@@ -117,6 +119,7 @@ export function PageDraft(props: {
     const text = query();
     if (!text || busy() || typePage()) return;
     setBusy(true);
+    props.onBusyChange(true);
     setError('');
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const pending = pendingCaretInput.prepare();
@@ -126,15 +129,12 @@ export function PageDraft(props: {
         noteKind: props.noteKind,
         text,
         gist: props.gist,
-        fields: fields(),
+        fields: props.fields,
       });
+      props.onAdded();
       if (created) props.onCreated?.(pageId);
       if (again) {
         pending();
-        props.onAdded();
-        props.onTextChange('');
-        props.onGistChange('');
-        setFields(blankDraftFields());
         queueMicrotask(() => {
           fit();
           title.focus();
@@ -151,6 +151,7 @@ export function PageDraft(props: {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
+      props.onBusyChange(false);
     }
   }
   function keydown(event: KeyboardEvent) {
@@ -243,8 +244,8 @@ export function PageDraft(props: {
           fieldIds={type()?.fields ?? []}
           existingId={found()}
           disabled={busy()}
-          value={fields()}
-          onChange={setFields}
+          value={props.fields}
+          onChange={props.onFieldsChange}
           recipes={recipes()}
           atomText={props.text}
         />
@@ -305,8 +306,12 @@ export function PageDraft(props: {
                   {row.text}
                   <Show when={row.alias}>{alias => <span class="reference-via"> via {alias()}</span>}</Show>
                 </span>
-                <Button onClick={() => props.onGistChange(`${props.gist} [[${row.text}]]`)}>Link</Button>
-                <Button onClick={() => props.onOpen({ kind: 'page', pageId: row.id }, false)}>Open</Button>
+                <Button disabled={busy()} onClick={() => props.onGistChange(`${props.gist} [[${row.text}]]`)}>
+                  Link
+                </Button>
+                <Button disabled={busy()} onClick={() => props.onOpen({ kind: 'page', pageId: row.id }, false)}>
+                  Open
+                </Button>
               </div>
             )}
           </For>

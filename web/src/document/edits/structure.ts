@@ -41,11 +41,28 @@ export function editArchive(
 }
 
 export function editInsert(
-  _doc: DocumentInternals,
+  doc: DocumentInternals,
   session: EditSession,
   edit: Extract<Edit, { kind: 'insert' }>,
 ): void {
-  session.caret = { id: session.insert(edit.parentId, edit.after, edit.text ?? '', null, edit.quote), offset: 0 };
+  const { zoomRoot } = edit;
+  let { parentId, after } = edit;
+  if (zoomRoot) {
+    if (after === zoomRoot && parentId === doc.outline.parentOf(zoomRoot)) {
+      parentId = zoomRoot;
+      after = null;
+    }
+    const start = doc.outline.indexOf(zoomRoot);
+    const parent = doc.outline.indexOf(parentId);
+    if (
+      start < 0 ||
+      parent < start ||
+      parent >= doc.outline.subtreeEnd(start) ||
+      (after !== null && doc.outline.parentOf(after) !== parentId)
+    )
+      throw new Error('Zoom out to insert a note here.');
+  }
+  session.caret = { id: session.insert(parentId, after, edit.text ?? '', null, edit.quote), offset: 0 };
 }
 
 export function editDelete(

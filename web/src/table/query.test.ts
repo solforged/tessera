@@ -10,9 +10,11 @@ import {
   filterOperators,
   matchFieldEntry,
   missingQueryFields,
+  noteIndexQuery,
   noteTableQuery,
   queriesEqual,
   queryFieldIds,
+  refreshedQuery,
   remapQueryField,
   removeFilter,
   removeQueryField,
@@ -44,6 +46,36 @@ describe('query edits', () => {
     );
     expect(noteTableQuery({ ...collapsed, note_view: { layout: 'index', grouping: 'letter' } }).group).toBeUndefined();
     expect(noteTableQuery(typeQuery('books')).note_view).toBeUndefined();
+  });
+  test('switching modes keeps a filtered and grouped type table separate from its saved recipe', () => {
+    const saved = chooseSort(typeQuery('concepts'), { by: 'field', field: 'stage' });
+    const draft = {
+      ...addFilter(saved, { field: 'stage', op: 'is', value: 'Budding' }),
+      group: { key: 'stage', collapsed: ['Mature'] },
+    };
+    const list = noteIndexQuery(draft, 'concept');
+    const baseline = noteIndexQuery(saved, 'concept');
+    expect(list.note_view).toEqual({ layout: 'index', grouping: 'field:stage' });
+    expect(refreshedQuery(list, baseline, baseline)).toBeUndefined();
+    const table = noteTableQuery(list, saved);
+    expect(table).toEqual(draft);
+    expect(refreshedQuery(table, saved, saved)).toBeUndefined();
+    expect(queriesEqual(noteTableQuery(baseline, saved), saved)).toBe(true);
+    expect(saved.filters).toEqual([]);
+  });
+  test('removing a saved filter survives mode changes; fresh views still follow saved updates', () => {
+    const plain = {
+      ...typeQuery('people'),
+      note_kind: 'person',
+      note_view: { layout: 'table' as const, grouping: 'letter' },
+    };
+    const saved = addFilter(plain, { field: 'role', op: 'set', value: null });
+    const list = noteIndexQuery(removeFilter(saved, 0), 'person');
+    const table = noteTableQuery(list, saved);
+    expect(queriesEqual(table, plain)).toBe(true);
+    expect(refreshedQuery(table, saved, saved)).toBeUndefined();
+    expect(refreshedQuery(saved, saved, plain)).toEqual(plain);
+    expect(noteTableQuery(noteIndexQuery(saved, 'person')).filters).toEqual(saved.filters);
   });
   test('sort choice keeps the first key primary and flips in place without duplicates', () => {
     const initial = typeQuery('books');

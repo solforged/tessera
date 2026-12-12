@@ -141,6 +141,7 @@ pub(crate) fn watch(conn: &Connection, batch: &Batch) -> Result<Watch> {
             | Operation::SetHeading { id, .. }
             | Operation::Move { id, .. }
             | Operation::Delete { id, .. }
+            | Operation::DeleteLeaf { id, .. }
             | Operation::Restore { id, .. }
             | Operation::SetArchived { id, .. }
             | Operation::AddType { id, .. }

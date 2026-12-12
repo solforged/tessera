@@ -1449,6 +1449,12 @@ export type Operation =
     base_revision: number,
   }
   | {
+    "op": "delete_leaf",
+    id: string,
+    revision: number,
+    optional: boolean,
+  }
+  | {
     "op": "restore",
     id: string,
     deletion_id: string,

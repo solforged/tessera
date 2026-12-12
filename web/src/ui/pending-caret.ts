@@ -2,12 +2,21 @@ import { EditorView } from '@codemirror/view';
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
+export type PendingCaret = (() => void) & { readonly signal: AbortSignal };
+
 /** One pending caret handoff, shared by action submission and shell navigation. */
 function createPendingCaretInput() {
-  let cancel = () => {};
-  let bind: ((pane: string, blockId: string) => void) | undefined;
-  const prepare = (callbacks?: { onText?(text: string): void; onLeave?(): void }) => {
-    cancel();
+  let cancel: (() => void) | undefined;
+  let bind: ((pane: string, blockId: string) => boolean) | undefined;
+  const prepare = (callbacks?: {
+    onText?(text: string): void;
+    onLeave?(): void;
+    /** The control relinquishing focus may still receive keys until the editor mounts. */
+    ownsTarget?(target: EventTarget | null): boolean;
+    /** Transfer ownership to the shell, or return false for another operation's row. */
+    onBind?(blockId: string): boolean;
+  }): PendingCaret => {
+    cancel?.();
     let text = '',
       composing = false,
       disposed = false,
@@ -19,16 +28,23 @@ function createPendingCaretInput() {
     const stop = () => {
       if (disposed) return;
       disposed = true;
+      cancel = undefined;
       bind = undefined;
       controller.abort();
     };
     cancel = stop;
+    const acceptsTarget = (target: EventTarget | null) => {
+      if (target === document.body || target === document.documentElement || callbacks?.ownsTarget?.(target))
+        return true;
+      // An unrelated editable owns its input, even if focus later returns to the origin.
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select')))
+        stop();
+      return false;
+    };
     const deliver = () => {
+      if (disposed || composing || !destination) return;
       const focused = document.activeElement;
       if (
-        disposed ||
-        composing ||
-        !destination ||
         !(focused instanceof HTMLElement) ||
         !focused.matches('.cm-content') ||
         focused.closest('[data-block-id]')?.getAttribute('data-block-id') !== destination.blockId ||
@@ -37,12 +53,14 @@ function createPendingCaretInput() {
         return;
       const view = EditorView.findFromDOM(focused);
       if (!view?.hasFocus) return;
-      cancel();
+      stop();
       if (text && !callbacks?.onText) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type' });
     };
     bind = (pane, blockId) => {
+      if (callbacks?.onBind?.(blockId) === false) return false;
       destination = { pane, blockId };
       queueMicrotask(deliver);
+      return true;
     };
     const backspace = () => {
       let last = 0;
@@ -62,29 +80,23 @@ function createPendingCaretInput() {
         ) {
           // CM restores its requested selection after focusing during mount.
           queueMicrotask(deliver);
-        } else if (target.closest('input, textarea, [contenteditable="true"]')) stop();
+        } else acceptsTarget(target);
       },
       options,
     );
     window.addEventListener(
       'keydown',
       event => {
-        if (disposed) return;
-        if (event.key === 'Escape') {
+        if (disposed || !acceptsTarget(event.target) || composing || event.isComposing || event.keyCode === 229) return;
+        const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+        if (event.key === 'Escape' && plain && !event.shiftKey) {
           callbacks?.onLeave?.();
           stop();
           return;
         }
-        if (event.target !== document.body && event.target !== document.documentElement) {
-          // An editable owns its own input; never capture or redirect it.
-          if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable="true"]'))
-            cancel();
-          return;
-        }
-        if (!accepting || composing || event.isComposing || event.keyCode === 229) return;
-        if (['Shift', 'Control', 'Meta', 'Alt', 'AltGraph', 'CapsLock'].includes(event.key)) return;
-        if (event.key === 'Backspace' && !event.ctrlKey && !event.metaKey && !event.altKey) backspace();
-        else if (!event.ctrlKey && !event.metaKey && !event.altKey && [...event.key].length === 1) text += event.key;
+        if (!accepting || ['Shift', 'Control', 'Meta', 'Alt', 'AltGraph', 'CapsLock'].includes(event.key)) return;
+        if (event.key === 'Backspace' && plain) backspace();
+        else if (plain && [...event.key].length === 1) text += event.key;
         else {
           // Only plain text and Backspace can be buffered faithfully. An editing key or chord
           // seals intake: deliver the prefix at focus, but leave that key to native handling,
@@ -102,14 +114,7 @@ function createPendingCaretInput() {
     document.addEventListener(
       'beforeinput',
       event => {
-        if (
-          disposed ||
-          !accepting ||
-          (event.target !== document.body && event.target !== document.documentElement) ||
-          composing ||
-          event.isComposing
-        )
-          return;
+        if (disposed || !accepting || !acceptsTarget(event.target) || composing || event.isComposing) return;
         if (event.inputType === 'deleteContentBackward') backspace();
         else if (event.inputType === 'insertText' && event.data) text += event.data;
         else {
@@ -139,17 +144,18 @@ function createPendingCaretInput() {
       },
       options,
     );
-    document.addEventListener('pointerdown', () => cancel(), options);
+    document.addEventListener('pointerdown', stop, options);
     return Object.assign(stop, { signal: controller.signal });
   };
   return {
     prepare,
-    cancel: () => cancel(),
+    cancel: () => cancel?.(),
     begin(pane: string, blockId: string) {
-      if (!bind) prepare();
-      const attach = bind!;
+      if (!bind?.(pane, blockId)) {
+        prepare();
+        bind!(pane, blockId);
+      }
       bind = undefined;
-      attach(pane, blockId);
     },
   };
 }

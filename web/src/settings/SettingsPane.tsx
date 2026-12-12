@@ -31,7 +31,7 @@ import { AgentSettings } from '../agent/AgentSettings';
 import { deviceZone as currentDeviceZone, isoDate, isoMinute, workshopZone, zoneAliases as aliases } from './time';
 import { TodaySettings } from './TodaySettings';
 import { PhoneAbout } from './About';
-import { Choice } from './Choice';
+import { Choice, SettingSwitch } from './Choice';
 import { Group } from './Group';
 import '../ui/field-sheet.css';
 import './settings.css';
@@ -357,9 +357,6 @@ export function SettingsPane(props: {
     } catch {
       /* The document owns the save error and retains acknowledged values. */
     }
-    // A rejected checkbox change must show the acknowledged value again.
-    const checkbox = region.querySelector<HTMLInputElement>(`#settings-${key}-${props.pane}`);
-    if (checkbox) checkbox.checked = key === 'vim' ? props.workshop.vim() : props.workshop.confirmViewDelete();
   };
   const settingHistory = async (redo: boolean) => {
     try {
@@ -486,16 +483,11 @@ export function SettingsPane(props: {
                   </span>
                   <p>Normal, insert and visual modes inside a note; j and k move between notes.</p>
                 </div>
-                <input
+                <SettingSwitch
                   id={`settings-vim-${props.pane}`}
-                  class="settings-switch"
-                  type="checkbox"
-                  role="switch"
                   checked={props.workshop.vim()}
-                  disabled={props.workshop.settingsBusy()}
-                  onChange={event => {
-                    void change('vim', String(event.currentTarget.checked));
-                  }}
+                  busy={props.workshop.settingsBusy()}
+                  onChange={on => change('vim', String(on))}
                 />
               </div>
               <div class="settings-row">
@@ -506,16 +498,11 @@ export function SettingsPane(props: {
                   </span>
                   <p>Library, task and table views.</p>
                 </div>
-                <input
+                <SettingSwitch
                   id={`settings-confirm_view_delete-${props.pane}`}
-                  class="settings-switch"
-                  type="checkbox"
-                  role="switch"
                   checked={props.workshop.confirmViewDelete()}
-                  disabled={props.workshop.settingsBusy()}
-                  onChange={event => {
-                    void change('confirm_view_delete', String(event.currentTarget.checked));
-                  }}
+                  busy={props.workshop.settingsBusy()}
+                  onChange={on => change('confirm_view_delete', String(on))}
                 />
               </div>
               <div class="settings-row">
@@ -530,9 +517,10 @@ export function SettingsPane(props: {
                   aria-label="Time zone"
                   aria-haspopup="listbox"
                   aria-expanded={zoneAnchor() !== null}
-                  disabled={props.workshop.settingsBusy()}
+                  aria-disabled={props.workshop.settingsBusy()}
                   title={zone()}
                   onClick={event => {
+                    if (props.workshop.settingsBusy()) return;
                     setZoneTime(Date.now());
                     setZoneAnchor(event.currentTarget);
                   }}

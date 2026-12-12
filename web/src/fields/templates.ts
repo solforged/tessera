@@ -40,6 +40,21 @@ export function entryAnchor(
   return first ? (children[children.indexOf(first.id) - 1] ?? null) : null;
 }
 
+/** Enter an entry from either end, or visit its remaining live values before crossing to another field. */
+export function nextValueToFill(
+  values: readonly string[],
+  live: (id: string) => boolean,
+  backward: boolean,
+  current?: string,
+): string | undefined {
+  const step = backward ? -1 : 1;
+  const from = current === undefined ? (backward ? values.length : -1) : values.indexOf(current);
+  for (let index = from + step; index >= 0 && index < values.length; index += step) {
+    const value = values[index]!;
+    if (live(value)) return value;
+  }
+}
+
 /**
  * Template field orders for the types a block belongs to. Field summaries name every type with a template, so only
  * those types are fetched, once each; a change that touches a type page refetches its order.

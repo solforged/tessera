@@ -18,6 +18,7 @@ pub(crate) fn validates_source_page_counts(operation: &Operation) -> bool {
         | Operation::MergePage { .. }
         | Operation::Move { .. }
         | Operation::Delete { .. }
+        | Operation::DeleteLeaf { .. }
         | Operation::Restore { .. }
         | Operation::SetArchived { .. }
         | Operation::SetSource { .. } => true,
@@ -188,6 +189,7 @@ impl FieldChanges {
             | Operation::SetHeading { id, .. }
             | Operation::Split { id, .. }
             | Operation::Delete { id, .. }
+            | Operation::DeleteLeaf { id, .. }
             | Operation::Restore { id, .. }
             | Operation::SetArchived { id, .. }
             | Operation::SetFieldKind { id, .. }

@@ -18,7 +18,7 @@ import { writeFieldValue } from '../fields/value-editor';
 import type { RelationPickIntent } from '../document/contract';
 import { fieldHide } from '../core/hide';
 import { isPhone } from '../ui/viewport';
-import { entryAnchor, typeKeys } from '../fields/templates';
+import { entryAnchor, nextValueToFill, typeKeys } from '../fields/templates';
 import { fieldLabel } from '../fields/kinds';
 import { titleKey } from '../document/title-key';
 import { isCatalogueField } from '../library/details';
@@ -317,7 +317,15 @@ export function createFieldSheet(
     setFilling(fieldOf(entry) ? doc.outline.parentOf(entry) : null);
     return false;
   }
-  function openField(owner: string, fieldId: string) {
+  function openValue(entry: string, backward: boolean, current?: string) {
+    const value = nextValueToFill(doc.outline.children(entry), id => !doc.isArchived(id), backward, current);
+    if (!value) return false;
+    // Going backward can land on a continuation still grouped under the first value.
+    if (!indices().has(value)) context.setSelected(value);
+    context.editAt(value, doc.block(value)?.text.length ?? 0, true);
+    return true;
+  }
+  function openField(owner: string, fieldId: string, backward = false) {
     const field = definitionsById().get(fieldId);
     if (!field) return;
     setFilling(owner);
@@ -327,19 +335,19 @@ export function createFieldSheet(
       add(owner, field);
       return;
     }
-    const value = doc.outline.children(entry.id).find(id => !doc.isArchived(id));
-    if (!value) fill(entry.id);
-    else context.editAt(value, doc.block(value)?.text.length ?? 0, true);
+    if (!openValue(entry.id, backward)) fill(entry.id);
   }
   function advance(id: string, backward = false) {
     const owner = filling(),
-      field = fieldOf(doc.outline.parentOf(id));
+      entry = doc.outline.parentOf(id),
+      field = fieldOf(entry);
     if (!owner || !field) return;
+    options.closeControlled();
+    if (openValue(entry, backward, id)) return;
     const state = states().get(owner) ?? stateFor(owner);
     const order = [...new Set([...state.template, ...state.entries.map(entry => entry.field)])];
     const next = order[order.indexOf(field.id) + (backward ? -1 : 1)];
-    options.closeControlled();
-    if (next) openField(owner, next);
+    if (next) openField(owner, next, backward);
     else context.rowFocus(id);
   }
   function key(event: KeyboardEvent, id: string): boolean {
@@ -349,7 +357,8 @@ export function createFieldSheet(
       setFilling(null);
       return false;
     }
-    if (!owner || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return false;
+    if (!owner || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229)
+      return false;
     const entry = doc.outline.parentOf(id);
     const field = fieldOf(entry);
     if (!field || doc.outline.parentOf(entry) !== owner) {
@@ -444,7 +453,7 @@ export function createFieldSheet(
   let cancelCreationInput: (() => void) | undefined;
   onCleanup(() => cancelCreationInput?.());
   // A source's catalogue fields belong to its header and card, so its own Add field never offers or creates them.
-  async function create(owner: string, name: string, kind: FieldKind) {
+  async function create(owner: string, name: string, kind: FieldKind, anchor: HTMLElement, source: EventTarget | null) {
     if (doc.block(owner)?.source && isCatalogueField(name)) {
       context.showNotice(`Edit ${name.trim()} in the source's details.`);
       return;
@@ -457,14 +466,27 @@ export function createFieldSheet(
     let createdValue!: string,
       left = false,
       write: Promise<void> | undefined;
+    // The accepting picker can hand focus back to its button before the new row exists.
+    const ownsTarget = (target: EventTarget | null) =>
+      target === source || (target === anchor && anchor instanceof HTMLButtonElement);
     const pending = ['text', 'number', 'span', 'url', 'identifier'].includes(kind)
       ? pendingCaretInput.prepare({
+          ownsTarget,
           onText: text => {
+            // Once the value is live, keep the requested caret current even if its host hasn't mounted yet.
+            if (editing() === createdValue) {
+              apply({ kind: 'text', id: createdValue, text, caret: text.length }, true);
+              return;
+            }
             write = props.workshop.queueCreatedValueText(createdValue, doc.pageId, text);
             void write.catch(error => setMessage(error instanceof Error ? error.message : String(error)));
           },
           onLeave: () => {
             left = true;
+            if (editing() === createdValue) {
+              setFilling(null);
+              context.rowFocus(createdValue);
+            }
           },
         })
       : undefined;
@@ -485,7 +507,10 @@ export function createFieldSheet(
       for (let current = write; current; current = write !== current ? write : undefined) await current;
       if (context.disposed) return;
       options.onField(field);
-      if (pending?.signal.aborted && !left) return;
+      if (pending?.signal.aborted) {
+        const focus = document.activeElement;
+        if (!left || pending !== cancelCreationInput || (focus !== document.body && !ownsTarget(focus))) return;
+      }
       const bufferedText = write ? doc.block(value)?.text : '';
       if (bufferedText) {
         let expected = bufferedText;
@@ -690,9 +715,9 @@ export function createFieldSheet(
                 setPicker(null);
                 choose(value.owner, value.anchor, field);
               }}
-              onCreate={(name, kind) => {
+              onCreate={(name, kind, source) => {
                 setPicker(null);
-                void create(value.owner, name, kind);
+                void create(value.owner, name, kind, value.anchor, source);
               }}
               onDismiss={() => setPicker(null)}
             />

@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { capturePresentation, editCaptureDraft } from './draft';
+import { capturePresentation, editCaptureDraft, inboxQuestion } from './draft';
+
+test('Inbox infers a question only for a non-task ending in a question mark', () => {
+  expect(inboxQuestion('Which primers work best?  ', false)).toBe(true);
+  expect(inboxQuestion('Which primers work best? Ask Sam.', false)).toBe(false);
+  expect(inboxQuestion('Which primers work best?', true)).toBe(false);
+});
 
 const essay = '#[[01ARZ3NDEKTSV4RRFFQ69G5FAV|essay]]';
 const language = '#[[01ARZ3NDEKTSV4RRFFQ69G5FAW|Italian word]]';

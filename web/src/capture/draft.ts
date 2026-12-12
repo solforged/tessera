@@ -1,5 +1,11 @@
+import { inferKind } from '../create/request';
 import { textTokens } from '../document/text-tokens';
 import { typeSpelling } from '../outline/type-completion';
+
+/** Inbox keeps an explicit task even when its wording is a question. */
+export function inboxQuestion(text: string, task: boolean): boolean {
+  return !task && inferKind(text) === 'question';
+}
 
 /** Inputs show tag names, while the draft retains the identities chosen in completion. */
 export function capturePresentation(source: string) {

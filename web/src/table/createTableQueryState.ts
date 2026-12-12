@@ -17,6 +17,7 @@ import {
   missingQueryFields,
   noteTableQuery,
   queriesEqual,
+  refreshedQuery,
   sortLabel,
   untouchedQuery,
 } from './query';
@@ -27,7 +28,7 @@ const membersLabel = (count: number) => `${count.toLocaleString()} ${count === 1
 export interface TableQueryStateOptions {
   workshop: WorkshopClient;
   initialQuery: Query;
-  targetQuery: Accessor<Query>;
+  targetQuery: Query;
   targetViewId: Accessor<string | null | undefined>;
   saved: Accessor<View | undefined>;
   viewScroll: Accessor<Pick<TableViewState, 'scroll' | 'horizontalScroll'>>;
@@ -64,11 +65,20 @@ export function createTableQueryState(options: TableQueryStateOptions) {
     clearTimeout(searchTimer);
   });
 
-  const clearSearchTimer = () => clearTimeout(searchTimer);
+  const clearSearchTimer = () => {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
+  };
+  const draftQuery = () =>
+    searchTimer === undefined ? query() : { ...query(), text: search().trim() ? search() : null };
   const scheduleSearch = (text: string) => {
     setSearch(text);
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => options.onUpdateQuery({ ...query(), text: text.trim() ? text : null }), 150);
+    searchTimer = setTimeout(() => {
+      const next = draftQuery();
+      searchTimer = undefined;
+      options.onUpdateQuery(next);
+    }, 150);
   };
 
   const fields = createMemo(() => {
@@ -307,10 +317,11 @@ export function createTableQueryState(options: TableQueryStateOptions) {
     const next = options.saved();
     if (!next) return;
     untrack(() => {
-      const previous = noteTableQuery(observedSaved?.query ?? options.targetQuery());
-      if (queriesEqual(query(), previous)) {
-        options.onUpdateQuery(noteTableQuery(next.query));
-        setSearch(next.query.text ?? '');
+      const previous = noteTableQuery(observedSaved?.query ?? options.targetQuery);
+      const refresh = refreshedQuery(draftQuery(), previous, noteTableQuery(next.query));
+      if (refresh) {
+        options.onUpdateQuery(refresh);
+        setSearch(refresh.text ?? '');
       }
       observedSaved = next;
     });
@@ -458,6 +469,7 @@ export function createTableQueryState(options: TableQueryStateOptions) {
   return {
     query,
     setQuery,
+    draftQuery,
     search,
     setSearch,
     scheduleSearch,

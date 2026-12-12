@@ -51,6 +51,7 @@ import {
   sourceByline,
   sourceStateOperation,
   visibleJobs,
+  visibleSourceSelection,
 } from './query';
 import { formatSourceValue } from '../outline/source';
 import { displayTitle } from '../outline/names';
@@ -356,6 +357,9 @@ export function LibraryPane(props: LibraryPaneProps) {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal('');
   const displayedSources = createMemo(() => (tab() === 'highlights' || error() ? [] : (sourceRows() ?? [])));
+  const visibleIds = createMemo(() => new Set(sourceRows()?.map(row => row.page.id)));
+  const checked = () => visibleSourceSelection(selected(), visibleIds());
+  const selectedRows = () => displayedSources().filter(row => selected().has(row.page.id));
   const hasResult = createMemo(() =>
     collectionsIndex()
       ? collectionCards.latest !== undefined
@@ -726,10 +730,12 @@ export function LibraryPane(props: LibraryPaneProps) {
         if (cited) setHighlights(cited);
         else {
           setSourceRows(rows => keepRows(rows, sources.rows));
-          const ids = new Set(sources.rows.map(row => row.page.id));
-          // Leave the card open when its edits move a source out of the current filter.
-          if (!untrack(inspecting)) setSelected(previous => new Set([...previous].filter(id => ids.has(id))));
-          if (selectionAnchor && !ids.has(selectionAnchor)) selectionAnchor = null;
+          // An edit can move the open card out of a filter, but not out of an unfiltered collection.
+          const pinned =
+            untrack(inspecting) &&
+            (!next.collection || next.text.trim() || untrack(filtered) || untrack(currentQuery).states?.length);
+          if (!pinned) setSelected(untrack(checked));
+          if (selectionAnchor && !untrack(visibleIds).has(selectionAnchor)) selectionAnchor = null;
         }
         setLoadedKey(key);
       });
@@ -915,6 +921,7 @@ export function LibraryPane(props: LibraryPaneProps) {
   }
   function backToSources() {
     setInspectorOpen(false);
+    setSelected(checked());
     props.onSaveState?.('saved');
     requestAnimationFrame(() => {
       scroll.scrollTop = inspectorScroll;
@@ -926,9 +933,7 @@ export function LibraryPane(props: LibraryPaneProps) {
   }
   async function changeSelectedState(state: ReadingState) {
     if (saving()) return;
-    const operations = displayedSources()
-      .filter(row => selected().has(row.page.id))
-      .map(row => sourceStateOperation(row, state));
+    const operations = selectedRows().map(row => sourceStateOperation(row, state));
     if (!operations.length) return;
     setSaving(true);
     setCommandError('');
@@ -943,6 +948,19 @@ export function LibraryPane(props: LibraryPaneProps) {
     } finally {
       if (!disposed) setSaving(false);
     }
+  }
+  async function removeMembers(collection: string, ids: string[], label: string) {
+    if (!ids.length) return;
+    const removed = await collectionActions.run(label, () =>
+      changeCollectionMembers(props.workshop, collection, ids, false),
+    );
+    if (!removed || disposed || view().collection !== collection) return;
+    // The selection may have changed while the removal was saving.
+    if (selectionAnchor && ids.includes(selectionAnchor)) selectionAnchor = null;
+    if (!ids.some(id => selected().has(id))) return;
+    const next = new Set(selected());
+    for (const id of ids) next.delete(id);
+    setSelected(next);
   }
   function confirmDelete(anchor: HTMLElement, rows: LibraryRow[]) {
     if (!rows.length) return;
@@ -973,10 +991,10 @@ export function LibraryPane(props: LibraryPaneProps) {
     }
   }
   function toggleSelection(id: string, range: boolean, inspect = true) {
-    setSelected(previous =>
+    setSelected(
       selectSources(
         orderedSources().map(row => row.page.id),
-        previous,
+        checked(),
         id,
         selectionAnchor,
         range,
@@ -1194,9 +1212,7 @@ export function LibraryPane(props: LibraryPaneProps) {
           section: 'Collections',
           label: `Remove from ${collection.text}`,
           action: () => {
-            void collectionActions.run(`Removed from ${collection.text}`, () =>
-              changeCollectionMembers(props.workshop, collection.id, [row.page.id], false),
-            );
+            void removeMembers(collection.id, [row.page.id], `Removed from ${collection.text}`);
           },
         })),
       {
@@ -1700,8 +1716,10 @@ export function LibraryPane(props: LibraryPaneProps) {
                         label="Remove from collection"
                         disabled={collectionActions.busy()}
                         onClick={() => {
-                          void collectionActions.run('Removed from collection', () =>
-                            changeCollectionMembers(props.workshop, view().collection!, [...selected()], false),
+                          void removeMembers(
+                            view().collection!,
+                            selectedRows().map(row => row.page.id),
+                            'Removed from collection',
                           );
                         }}
                       >
@@ -1714,12 +1732,7 @@ export function LibraryPane(props: LibraryPaneProps) {
                       class="danger"
                       aria-haspopup="dialog"
                       disabled={saving()}
-                      onClick={event =>
-                        confirmDelete(
-                          event.currentTarget,
-                          displayedSources().filter(row => selected().has(row.page.id)),
-                        )
-                      }
+                      onClick={event => confirmDelete(event.currentTarget, selectedRows())}
                     >
                       <span class="library-action-label">Delete</span>
                     </Button>

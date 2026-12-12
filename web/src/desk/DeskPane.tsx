@@ -1,19 +1,18 @@
 import { opensBeside, listOpensBeside } from '../core/beside';
-import { For, Show, createEffect, createMemo, createResource, createSignal, onMount, untrack } from 'solid-js';
-import { ulid } from 'ulid';
-import type { FieldDefinition, Filter, Operation, Query, QueryResult, QueryRow, View } from '../api/types';
+import { For, Show, batch, createEffect, createMemo, createResource, createSignal, onMount, untrack } from 'solid-js';
+import type { FieldDefinition, Filter, Query, QueryResult, QueryRow, View } from '../api/types';
 import type { TablePaneProps } from '../table/TablePane';
 import { attributeDefinitions } from '../table/attributes';
-import { copyQuery, queriesEqual, removeQueryField } from '../table/query';
+import { copyQuery, missingQueryFields, removeQueryField } from '../table/query';
 import { FilterPopup } from '../table/FilterPopup';
 import { MissingFields } from '../table/MissingFields';
-import { missingQueryFields } from '../table/query';
 import { BlockText } from '../outline/BlockText';
 import { plainText, targetLabel } from '../outline/names';
 import { isPhone } from '../ui/viewport';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
 import { createTopicQuery } from '../ui/loading';
+import { createSavedQueryDraft } from '../workflows/saved-view-controller';
 import { SavedViewNamePopup } from '../workflows/saved-views';
 import {
   columnNames,
@@ -23,6 +22,7 @@ import {
   linkedQuery,
   linkedQuestionName,
   positionLocators,
+  restoredSelection,
   rowTarget,
   updateColumn,
 } from './query';
@@ -44,8 +44,19 @@ export function DeskPane(props: TablePaneProps) {
   const [saveAnchor, setSaveAnchor] = createSignal<HTMLElement>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
-  const [pendingFocus, setPendingFocus] = createSignal<DeskColumn | null>(null);
-  const [history, setHistory] = createSignal<{ before?: View; after: View; undone: boolean }>();
+  const [pendingFocus, setPendingFocus] = createSignal<HTMLElement | null>(null);
+  const viewId = createMemo(() => props.target.viewId);
+  const draft = createSavedQueryDraft({
+    workshop: props.workshop,
+    query,
+    draftRevision: props.view.deskDraftRevision,
+    restore: value => {
+      const restored = restoredSelection(query(), value, selection());
+      setQuery(value);
+      setSelection(restored);
+    },
+  });
+  const { saved, history } = draft;
   let region!: HTMLDivElement;
   const [fields] = createResource(
     () => props.workshop.changed('fields'),
@@ -54,11 +65,9 @@ export function DeskPane(props: TablePaneProps) {
   const savedQuery = createTopicQuery<string, View>({
     workshop: props.workshop,
     topics: ['views'],
-    key: () => props.target.viewId,
+    key: viewId,
     fetcher: (id, signal) => api.view(id, signal),
   });
-  const saved = savedQuery.data;
-  const setSaved = savedQuery.mutate;
   const missing = createMemo(() => (fields() ? missingQueryFields(query(), fields()!.fields) : []));
   const columnQueries = columns.map(column => createMemo(() => columnQuery(query(), column)));
   const results = columns.map(column => {
@@ -113,7 +122,23 @@ export function DeskPane(props: TablePaneProps) {
     ...(fields()?.fields ?? []),
   ];
   const report = () =>
-    props.onViewChange({ ...props.view, query: copyQuery(query()), desk: { ...selection() }, scroll: 0 });
+    props.onViewChange({
+      ...props.view,
+      query: copyQuery(query()),
+      desk: { ...selection() },
+      deskDraftRevision: viewId() ? draft.draftRevision() : undefined,
+      scroll: 0,
+    });
+  createEffect(() => {
+    const view = savedQuery.data();
+    if (!view || view.id !== viewId() || busy()) return;
+    untrack(() => {
+      const previous = query();
+      const revision = draft.draftRevision();
+      draft.receive(view);
+      if (previous !== query() || revision !== draft.draftRevision()) report();
+    });
+  });
   const changeQuery = (value: Query) => {
     setQuery(value);
     report();
@@ -122,22 +147,40 @@ export function DeskPane(props: TablePaneProps) {
     setLimits(values => values.map((limit, index) => (index === column ? 500 : limit)));
     changeQuery(updateColumn(query(), column, value));
   };
-  const select = (column: DeskColumn, row: QueryRow, advance = false) => {
+  const focusSelection = (column: DeskColumn) => {
+    const list = region.querySelector<HTMLElement>(`[data-desk-column="${column}"] .desk-rows`)!;
+    const selected = loading(column) ? null : list.querySelector<HTMLElement>('.desk-row[aria-selected="true"]');
+    (selected ?? list).focus();
+    return list;
+  };
+  const select = (column: DeskColumn, row: QueryRow, activate = false) => {
     const id = row.block.block.id;
     const changed = selection()[selectionKey[column]] !== id;
-    setSelection(value => ({
-      ...value,
-      [selectionKey[column]]: id,
-      column: advance && column < 2 ? ((column + 1) as DeskColumn) : column,
-      ...(changed && column === 0 ? { position: null, source: null } : changed && column === 1 ? { source: null } : {}),
-    }));
-    if (changed && column === 0) {
-      let next = updateColumn(query(), 1, linkedQuery(columnQueries[1]!(), '@question', id));
-      next = updateColumn(next, 2, linkedQuery(columnQueries[2]!(), '@cited_in', null));
-      setQuery(next);
-    } else if (changed && column === 1)
-      setQuery(updateColumn(query(), 2, linkedQuery(columnQueries[2]!(), '@cited_in', id)));
+    const advance =
+      activate && column < 2 && getComputedStyle(region.querySelector('.desk-breadcrumb')!).display !== 'none';
+    const step = advance ? ((column + 1) as DeskColumn) : column;
+    batch(() => {
+      setPendingFocus(null);
+      if (changed && column === 0) {
+        let next = updateColumn(query(), 1, linkedQuery(columnQueries[1]!(), '@question', id));
+        next = updateColumn(next, 2, linkedQuery(columnQueries[2]!(), '@cited_in', null));
+        setQuery(next);
+      } else if (changed && column === 1)
+        setQuery(updateColumn(query(), 2, linkedQuery(columnQueries[2]!(), '@cited_in', id)));
+      setSelection(value => ({
+        ...value,
+        [selectionKey[column]]: id,
+        column: step,
+        ...(changed && column === 0
+          ? { position: null, source: null }
+          : changed && column === 1
+            ? { source: null }
+            : {}),
+      }));
+    });
     report();
+    // Stepping into an unselected column must not choose its first row and rewrite the next link.
+    if (step !== column) focusSelection(step);
   };
   for (const column of columns)
     createEffect(() => {
@@ -168,23 +211,21 @@ export function DeskPane(props: TablePaneProps) {
     setSelection(value => ({ ...value, column }));
     report();
     if (loading(column)) {
-      setPendingFocus(column);
+      setPendingFocus(focusSelection(column));
       return;
     }
-    const row = selectedRow(column) ?? orderedRows(column)[0];
-    if (row) {
-      select(column, row);
-      region
-        .querySelector<HTMLElement>(`[data-desk-column="${column}"] [data-desk-row="${row.block.block.id}"]`)
-        ?.focus();
-    } else region.querySelector<HTMLElement>(`[data-desk-column="${column}"] .desk-rows`)?.focus();
+    setPendingFocus(null);
+    const first = orderedRows(column)[0];
+    if (!selectedRow(column) && first) select(column, first);
+    focusSelection(column);
   };
   createEffect(() => {
-    const column = pendingFocus();
-    if (column !== null && !loading(column)) {
-      setPendingFocus(null);
-      untrack(() => focusColumn(column));
-    }
+    const list = pendingFocus();
+    if (!list) return;
+    const column = selection().column;
+    if (loading(column)) return;
+    setPendingFocus(null);
+    if (document.activeElement === list && list.closest('.desk-current')) untrack(() => focusColumn(column));
   });
   const positionPageQuery = createTopicQuery<{ pageId: string; positionId: string }, Map<string, string[]>>({
     workshop: props.workshop,
@@ -222,65 +263,19 @@ export function DeskPane(props: TablePaneProps) {
           : 'All questions';
   };
   const openRow = (row: QueryRow, beside: boolean) => props.onOpen(rowTarget(row), beside);
-  const submit = (operation: Operation) => props.workshop.commit([operation]);
-  const failure = (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason));
-  const save = async (create: boolean, chosenName?: string) => {
-    const trimmed = chosenName?.trim() ?? '';
-    if (busy() || (create && !trimmed)) return;
+  const write = async (action: () => Promise<void>, create = false) => {
+    if (busy()) return;
     setBusy(true);
     setError('');
     try {
-      const before = create ? undefined : saved();
-      const id = before?.id ?? ulid();
-      await submit({
-        op: 'save_view',
-        id,
-        base_revision: before?.revision ?? null,
-        name: create ? trimmed : before!.name,
-        query: copyQuery(query()),
-      });
-      const after = await api.view(id);
-      setHistory({ before, after, undone: false });
-      setSaved(after);
-      setSaveAnchor(undefined);
-      props.onTargetChange({ kind: 'table', typeId: null, viewId: id, query: copyQuery(query()) });
+      await action();
+      if (create) setSaveAnchor(undefined);
+      props.onTargetChange({ kind: 'table', typeId: null, viewId: saved()?.id ?? null, query: copyQuery(query()) });
       report();
     } catch (reason) {
-      failure(reason);
       if (create) throw reason;
-    } finally {
-      setBusy(false);
-    }
-  };
-  const replay = async () => {
-    const entry = history();
-    if (!entry || busy()) return;
-    setBusy(true);
-    setError('');
-    try {
-      const value = entry.undone ? entry.after : entry.before;
-      if (value) {
-        await submit({
-          op: 'save_view',
-          id: value.id,
-          base_revision: entry.undone && !entry.before ? null : (await api.view(value.id)).revision,
-          name: value.name,
-          query: copyQuery(value.query),
-        });
-        const current = await api.view(value.id);
-        setSaved(current);
-        changeQuery(copyQuery(current.query));
-        props.onTargetChange({ kind: 'table', typeId: null, viewId: current.id, query: copyQuery(current.query) });
-      } else {
-        const current = await api.view(entry.after.id);
-        await submit({ op: 'delete_view', id: current.id, base_revision: current.revision });
-        setSaved(undefined);
-        props.onTargetChange({ kind: 'table', typeId: null, viewId: null, query: copyQuery(query()) });
-      }
-      setHistory({ ...entry, undone: !entry.undone });
-      report();
-    } catch (reason) {
-      failure(reason);
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setError(`${message} Use Save desk to keep a separate copy.`);
     } finally {
       setBusy(false);
     }
@@ -291,7 +286,7 @@ export function DeskPane(props: TablePaneProps) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && history()) {
       if (!!event.shiftKey === !!history()!.undone) {
         event.preventDefault();
-        void replay();
+        void write(draft.replay);
       }
       return;
     }
@@ -364,8 +359,8 @@ export function DeskPane(props: TablePaneProps) {
           <h1>{saved()?.name ?? 'Questions, perspectives, sources'}</h1>
         </div>
         <div class="desk-actions">
-          <Show when={saved() && !queriesEqual(saved()!.query, query())}>
-            <Button disabled={busy()} onClick={() => void save(false)}>
+          <Show when={saved() && draft.draftRevision() !== undefined}>
+            <Button disabled={busy()} onClick={() => void write(() => draft.save())}>
               Save changes
             </Button>
           </Show>
@@ -373,7 +368,7 @@ export function DeskPane(props: TablePaneProps) {
             Save desk
           </Button>
           <Show when={history()}>
-            <Button disabled={busy()} onClick={() => void replay()}>
+            <Button disabled={busy()} onClick={() => void write(draft.replay)}>
               {history()!.undone ? 'Redo save' : 'Undo save'}
             </Button>
           </Show>
@@ -542,13 +537,9 @@ export function DeskPane(props: TablePaneProps) {
                           aria-selected={selection()[selectionKey[column]] === row.block.block.id}
                           data-desk-row={row.block.block.id}
                           onKeyDown={event => {
-                            if (event.key === ' ') {
+                            if (event.key === ' ' && event.target === event.currentTarget) {
                               event.preventDefault();
-                              select(
-                                column,
-                                row,
-                                getComputedStyle(region.querySelector('.desk-breadcrumb')!).display !== 'none',
-                              );
+                              select(column, row, true);
                             }
                           }}
                           onClick={event => {
@@ -556,11 +547,7 @@ export function DeskPane(props: TablePaneProps) {
                               openRow(row, true);
                               return;
                             }
-                            select(
-                              column,
-                              row,
-                              getComputedStyle(region.querySelector('.desk-breadcrumb')!).display !== 'none',
-                            );
+                            select(column, row, true);
                           }}
                           onDblClick={event => openRow(row, listOpensBeside(event, !!props.neighbour))}
                         >
@@ -673,7 +660,7 @@ export function DeskPane(props: TablePaneProps) {
             width={320}
             busy={busy()}
             onDismiss={() => setSaveAnchor(undefined)}
-            onSave={chosenName => save(true, chosenName)}
+            onSave={chosenName => write(() => draft.save(chosenName), true)}
           />
         )}
       </Show>

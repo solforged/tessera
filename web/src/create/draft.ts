@@ -6,7 +6,36 @@ import { filingOperations } from '../notes/finding-aid';
 import type { EntityKind } from '../outline/holders';
 import { ensureField } from '../outline/source-fields';
 import { fieldEntryId } from '../core/field-entry';
-import type { CreateKind } from './request';
+import { captureSection, type TodayTemplate } from '../tasks/today-template';
+import { inferKind, type CreateInto, type CreateKind, type CreateRequest } from './request';
+
+export const webAddress = (text: string) => (/^https?:\/\/\S+$/i.test(text.trim()) ? text.trim() : null);
+
+/** Until a chip is chosen, a neutral slip follows the syntax. New card already chose the two-sided form. */
+export function draftKind(request: CreateRequest, text: string, links: TodayTemplate['links'], taskFromPrefix = false) {
+  if (request.lockKind || request.kind === 'card') return request.kind;
+  const inferred = inferKind(text);
+  if (inferred === 'source' && links === 'link' && webAddress(text)) return 'link';
+  return inferred ?? (taskFromPrefix ? 'task' : request.kind);
+}
+
+/** A page preference can stand while a line-only kind temporarily needs a written section. */
+export function draftInto(
+  kind: CreateKind,
+  choice: CreateInto | undefined,
+  template: TodayTemplate,
+  sheet = false,
+): CreateInto {
+  if (!choice) {
+    if ((kind === 'question' && !sheet) || kind === 'project' || kind.startsWith('type:')) return { kind: 'page' };
+  } else if (
+    choice.kind === 'under' ||
+    (choice.kind === 'journal' && choice.section) ||
+    (choice.kind === 'page' && kind !== 'task' && kind !== 'card' && kind !== 'link')
+  )
+    return choice;
+  return { kind: 'journal', section: captureSection(template).id };
+}
 
 export interface DraftValue {
   text: string;
@@ -24,6 +53,20 @@ export const blankDraftFields = (): DraftFieldsState => ({
   deadline: null,
   values: {},
 });
+
+const filledValue = (value: DraftValue) => !!(value.text.trim() || value.option || value.relationPick);
+
+/** A field can be the first thing the writer fills, before either the title or the gist. */
+export function hasDraftFields({ question, holder, deadline, values }: DraftFieldsState) {
+  return !!(
+    holder ||
+    deadline ||
+    question.parent ||
+    question.unsettled ||
+    question.review_on ||
+    Object.values(values).some(filledValue)
+  );
+}
 
 /** Filled entries, including duplicate entries, protect an existing page's authored values. */
 export function draftFieldRows(blocks: readonly Block[], pageId: string, fieldId: string) {
@@ -47,7 +90,7 @@ export async function draftFieldOperations(
   const operations: Operation[] = [];
   for (const field of definitions) {
     const draft = values[field.id];
-    if (!draft || (!draft.text.trim() && !draft.option && !draft.relationPick)) continue;
+    if (!draft || !filledValue(draft)) continue;
     const current = draftFieldRows(blocks, pageId, field.id);
     if (current.filled) continue;
     let text = draft.text;

@@ -5,7 +5,7 @@ import type { Block, TaskState } from '../api/types';
 import type { CaptureIntent, CaptureReceipt, WorkshopClient } from '../document/contract';
 import { textTokens } from '../document/text-tokens';
 import type { Token as TextToken } from '../document/text-tokens';
-import { capturePresentation, editCaptureDraft } from './draft';
+import { capturePresentation, editCaptureDraft, inboxQuestion } from './draft';
 import { openReferenceRange } from '../outline/completion';
 import { completeNames, displayTitle, foldName } from '../outline/names';
 import type { TitleTargets } from '../outline/link-titles';
@@ -57,6 +57,10 @@ export interface CaptureFieldProps {
   initialText?: string;
   /** The slip owns kind selection and the draft across body switches. */
   fixedKind?: boolean;
+  /** Today's Inbox line infers questions without changing the destination. */
+  inlineInbox?: boolean;
+  /** Chosen page identities travel with the slip's text across remounts. */
+  picked?: TitleTargets;
   onTextChange?(text: string): void;
   targetPageId?: string;
   /** A written Today section to file under. */
@@ -74,8 +78,8 @@ export interface CaptureFieldProps {
   leading?: JSX.Element;
   /** Rewrites the saved text, such as a pasted link into a titled one. */
   prepare?(text: string): string;
-  /** Called after a save; `again` is true for Shift+Enter, which keeps the field for the next item. */
-  onSaved?(again: boolean, receipt: CaptureReceipt): void;
+  /** After outbox acceptance, `next` holds text entered while saving; Shift+Enter also keeps the field open. */
+  onSaved?(again: boolean, receipt: CaptureReceipt, next: string): void;
   /** Escape with no completion open. */
   onCancel?(): void;
   /** Called when the task toggle changes, or when `[] ` / empty Backspace toggles task mode inside a `fixedKind` host. */
@@ -102,7 +106,7 @@ export function CaptureField(props: CaptureFieldProps) {
   const [index, setIndex] = createSignal(0);
   // Escape closes a completion until the text changes.
   const [dismissed, setDismissed] = createSignal<string | null>(null);
-  const picked: TitleTargets = new Map();
+  const picked: TitleTargets = props.picked ?? new Map();
   const taskPrefix = createMemo(() => (!props.fixedKind || props.taskOnly ? matchTaskPrefix(draft()) : ''));
   const bodyText = createMemo(() => draft().slice(taskPrefix().length).trim());
   const hasCards = createMemo(() => parseCardText(bodyText()).cards.length > 0);
@@ -252,7 +256,7 @@ export function CaptureField(props: CaptureFieldProps) {
         [...links],
         {
           targetPageId: props.targetPageId,
-          question: props.question,
+          question: props.question ?? (props.inlineInbox && inboxQuestion(text, isTask())),
           section: props.targetPageId ? undefined : props.section,
         } satisfies Pick<CaptureIntent, 'targetPageId' | 'question' | 'section'>,
       );
@@ -273,7 +277,7 @@ export function CaptureField(props: CaptureFieldProps) {
         input.setSelectionRange(visible.length, visible.length);
       }
       if (!props.taskOnly && !again && !next) setTask(false);
-      props.onSaved?.(again, receipt);
+      props.onSaved?.(again, receipt, next);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -313,8 +317,9 @@ export function CaptureField(props: CaptureFieldProps) {
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      const completing = props.inlineInbox ? open() : !!token();
       if (token()) setDismissed(presentation().text);
-      else props.onCancel?.();
+      if (!completing) props.onCancel?.();
     }
   };
   const track = () => setCaret(input.selectionStart ?? input.value.length);
@@ -382,7 +387,10 @@ export function CaptureField(props: CaptureFieldProps) {
             aria-label={task() ? 'Task' : 'Make task'}
             title={task() ? 'Task' : 'Make task'}
             onMouseDown={event => event.preventDefault()}
-            onClick={() => setTask(value => !value)}
+            onClick={() => {
+              setTask(value => !value);
+              if (props.inlineInbox) input.focus();
+            }}
           >
             <Icon
               name={

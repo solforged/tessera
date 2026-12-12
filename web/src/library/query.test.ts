@@ -21,6 +21,7 @@ import {
   sourceKindLabel,
   sourceStateOperation,
   visibleJobs,
+  visibleSourceSelection,
 } from './query';
 
 const filters: LibraryFilters = { people: [], decades: [], years: [], publishers: [], languages: [] };
@@ -292,6 +293,16 @@ test('retry times use the workshop time zone and a 24-hour clock', () => {
   const timestamp = Date.parse('2026-10-05T12:34:00Z');
   expect(retryTime(timestamp, 'UTC')).toBe('12:34');
   expect(retryTime(timestamp, 'Asia/Tokyo')).toBe('21:34');
+});
+
+test('the next collection batch excludes removed members and keeps other checked rows', () => {
+  const rows = ['letters', 'essays'];
+  const visible = new Set(rows);
+  const afterRemove = visibleSourceSelection(new Set(['shallows']), visible);
+  expect([...afterRemove]).toEqual([]);
+  expect([...selectSources(rows, afterRemove, 'letters', null, false)]).toEqual(['letters']);
+  const batch = visibleSourceSelection(new Set(['essays', 'shallows', 'letters']), visible);
+  expect([...batch]).toEqual(['essays', 'letters']);
 });
 
 test('source selection toggles and extends inclusive ranges in either direction', () => {

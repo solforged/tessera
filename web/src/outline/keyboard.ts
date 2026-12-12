@@ -1,13 +1,13 @@
-import { EditorSelection } from '@codemirror/state';
-import { Direction } from '@codemirror/view';
-import type { EditorView } from '@codemirror/view';
+import { EditorSelection, type SelectionRange } from '@codemirror/state';
+import { Direction, EditorView } from '@codemirror/view';
+import { mac } from '../core/beside';
 import { fieldEntryId } from '../core/field-entry';
 import { matchFieldEntry } from '../table/query';
 import type { PageDocument } from '../document/contract';
 import { tokenBeside } from '../document/text-tokens';
 import { boundaryDeletion } from '../document/outline-mechanics';
 import type { OutlineContext } from './context';
-import { applyBracketInput, graphemeBoundary } from './editor';
+import { applyBracketInput, graphemeAt, graphemeBoundary } from './editor';
 
 /** Only an additional blank leaf value is disposable; the entry's first value is always kept. */
 export function emptyExtraValuePrevious(
@@ -23,7 +23,65 @@ export function emptyExtraValuePrevious(
   const index = values.indexOf(id);
   return index > 0 ? values[index - 1]! : null;
 }
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** A cross-row range always takes a logical prefix or suffix. Entering at the opposite
+ * visual edge of an RTL run would select that whole run on the first Shift press. */
+function horizontalEntry(view: EditorView, offset: number, right: boolean, extend: boolean) {
+  const line = view.state.doc.lineAt(offset);
+  const spans = view.bidiSpans(line);
+  const span = extend
+    ? spans.find(run => (right ? run.from === 0 : run.to === line.length))!
+    : (right === (view.textDirectionAt(offset) === Direction.LTR) ? spans[0] : spans.at(-1))!;
+  const start = extend ? right : right === (span.dir === Direction.LTR);
+  return EditorSelection.cursor(line.from + (start ? span.from : span.to), start ? 1 : -1, span.level);
+}
+
+/** CM treats a bare SelectionRange in a transaction as just {anchor, head},
+ * dropping the bidi level and association that distinguish coincident offsets. */
+function navigationSelection(anchor: number, head: number, affinity: SelectionRange | null, goal?: number) {
+  const range =
+    affinity?.anchor === anchor && affinity.head === head && affinity.goalColumn === goal
+      ? affinity
+      : EditorSelection.range(anchor, head, goal, affinity?.bidiLevel ?? undefined, affinity?.assoc);
+  return EditorSelection.create([range]);
+}
+
+function horizontalStep(view: EditorView, right: boolean, across: boolean) {
+  const { doc, selection } = view.state;
+  const { head, bidiLevel } = selection.main;
+  const line = doc.lineAt(head);
+  let target: SelectionRange | undefined;
+  if (!across) {
+    // A line-boundary command can leave an LTR association on an RTL edge. Keep
+    // the bidi level, but let CM probe the actual run before deciding to exit.
+    const assoc = head === line.from || head === line.to ? 0 : selection.main.assoc;
+    const cursor = EditorSelection.cursor(head, assoc, bidiLevel ?? undefined);
+    const forward = right === (view.textDirectionAt(head) === Direction.LTR);
+    target = view.moveByChar(cursor, forward);
+    if (target.head === head) return target;
+    if (target.bidiLevel === null && (target.head === line.from || target.head === line.to))
+      target = view.moveToLineBoundary(target, forward, true);
+    if (Math.abs(target.head - head) <= 1) return target;
+  }
+
+  // CM can step *past* a supplementary character to another valid boundary.
+  // Bound steps within a run, but leave visual jumps between runs to CM.
+  const forward = target ? target.head > head : right;
+  const at = head + (forward ? 1 : -1);
+  if (at < line.from || at > line.to) return target ?? EditorSelection.cursor(Math.max(0, Math.min(doc.length, at)));
+  let next = line.from + graphemeBoundary(line.text, at - line.from, forward);
+  if (target?.head === next) return target;
+  const index = Math.min(head, at) - line.from;
+  const span = view.bidiSpans(line).find(run => run.from <= index && index < run.to)!;
+  if (target && (span.dir === Direction.LTR) !== (right === forward)) return target;
+  // Labels and field widgets are one step even when their source spans many graphemes.
+  for (const ranges of view.state.facet(EditorView.atomicRanges))
+    ranges(view).between(next, next, (from, to) => {
+      if (from < next && next < to) next = forward ? to : from;
+    });
+  return EditorSelection.cursor(next, forward ? -1 : 1, span.level);
+}
+
 export function createOutlineKeyboard(
   context: Pick<
     OutlineContext,
@@ -212,7 +270,7 @@ export function createOutlineKeyboard(
     if (selection.head !== (forward ? view.state.doc.length : 0)) {
       if (!wholeGrapheme) return false;
       const text = view.state.doc.toString();
-      const segment = graphemes.segment(text).containing(forward ? selection.head : selection.head - 1)!;
+      const segment = graphemeAt(text, forward ? selection.head : selection.head - 1)!;
       const from = segment.index,
         to = from + segment.segment.length;
       view.dispatch({ changes: { from, to, insert: '' }, selection: { anchor: from }, userEvent: 'delete' });
@@ -241,76 +299,51 @@ export function createOutlineKeyboard(
     if (!event.shiftKey && !view.state.selection.main.empty) return false;
     const direction = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1;
     const head = view.state.selection.main.head;
-    const rect = view.coordsAtPos(head);
-    const first = view.coordsAtPos(0);
     const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown';
-    if (vertical && preferredX === undefined) preferredX = rect?.left;
-    const x = vertical ? preferredX : undefined;
-    if (vertical && x !== undefined) {
+    if (vertical) {
+      const rect = view.coordsAtPos(head);
+      preferredX ??= rect?.left;
+      if (preferredX !== undefined) {
+        const selection = view.state.selection.main;
+        const goal = preferredX - view.contentDOM.getBoundingClientRect().left;
+        if (selection.goalColumn !== goal)
+          view.dispatch({ selection: navigationSelection(selection.anchor, selection.head, selection, goal) });
+      }
+      const edge = view.coordsAtPos(direction < 0 ? 0 : view.state.doc.length);
+      if (!rect || !edge || (direction < 0 ? rect.top > edge.top + 2 : rect.bottom < edge.bottom - 2)) return false;
+    } else {
       const selection = view.state.selection.main;
-      const goal = x - view.contentDOM.getBoundingClientRect().left;
-      if (selection.goalColumn !== goal)
-        view.dispatch({ selection: EditorSelection.range(selection.anchor, selection.head, goal) });
-    }
-    const last = view.coordsAtPos(view.state.doc.length);
-    if (!vertical) {
-      const selection = view.state.selection.main;
-      // Line-boundary commands can attach an LTR start/end association to an RTL edge.
-      // Probe the actual bidi span, rather than treating that association as a row exit.
-      const cursor = EditorSelection.cursor(head, 0, selection.bidiLevel ?? undefined);
-      const forward = (event.key === 'ArrowRight') === (view.textDirectionAt(head) === Direction.LTR);
-      let target = view.moveByChar(cursor, forward);
+      const target = horizontalStep(view, direction > 0, event.shiftKey && !!textRange());
       if (target.head !== head) {
-        const line = view.state.doc.lineAt(head);
-        // CM represents a visual line end with a logical endpoint sentinel. Resolve it
-        // back to the displayed edge before the next key or an insertion uses the offset.
-        if (target.bidiLevel === null && (target.head === line.from || target.head === line.to)) {
-          target = view.moveToLineBoundary(target, forward, true);
-        }
         view.dispatch({
-          selection: event.shiftKey
-            ? EditorSelection.range(
-                selection.anchor,
-                target.head,
-                undefined,
-                target.bidiLevel ?? undefined,
-                target.assoc,
-              )
-            : target,
+          selection: navigationSelection(event.shiftKey ? selection.anchor : target.head, target.head, target),
           scrollIntoView: true,
           userEvent: 'select.keyboard',
         });
         return true;
       }
     }
-    const boundary =
-      !vertical ||
-      (direction < 0
-        ? !!rect && !!first && rect.top <= first.top + 2
-        : !!rect && !!last && rect.bottom >= last.bottom - 2);
-    if (!boundary) return false;
     const index = indices().get(editing() ?? '') ?? -1;
     const id = ids()[index + direction];
-    if (!id) return false;
+    if (!id) return !vertical && event.shiftKey && !!textRange();
     if (editing() && commitFieldEntry(editing()!)) return true;
+    const x = vertical ? preferredX : undefined;
     const offset = direction < 0 ? (doc.block(id)?.text.length ?? 0) : 0;
     const anchor = textRange()?.anchor ?? { id: editing()!, offset: view.state.selection.main.anchor };
     editAt(id, offset, true);
     setTextRange(event.shiftKey ? { anchor, head: { id, offset } } : null);
     queueMicrotask(() => {
       if (context.editor?.id !== id) return;
-      let target = offset;
-      if (vertical) {
-        const edge = context.editor.view.coordsAtPos(offset);
-        if (edge) {
-          if (x !== undefined)
-            target = context.editor.view.posAtCoords({ x, y: (edge.top + edge.bottom) / 2 }) ?? offset;
-        }
+      const targetView = context.editor.view;
+      const entry = vertical ? null : horizontalEntry(targetView, offset, direction > 0, event.shiftKey);
+      let target = entry?.head ?? offset;
+      if (x !== undefined) {
+        const edge = targetView.coordsAtPos(offset);
+        if (edge) target = targetView.posAtCoords({ x, y: (edge.top + edge.bottom) / 2 }) ?? offset;
       }
-      target = graphemeBoundary(context.editor.view.state.doc.toString(), target, direction > 0);
-      if (vertical || event.shiftKey) {
-        const targetView = context.editor.view;
-        const goal = vertical && x !== undefined ? x - targetView.contentDOM.getBoundingClientRect().left : undefined;
+      target = graphemeBoundary(targetView.state.doc.toString(), target, direction > 0);
+      if (vertical || event.shiftKey || target !== offset || entry?.bidiLevel) {
+        const goal = x !== undefined ? x - targetView.contentDOM.getBoundingClientRect().left : undefined;
         const start = event.shiftKey
           ? anchor.id === id
             ? anchor.offset
@@ -318,7 +351,10 @@ export function createOutlineKeyboard(
               ? 0
               : targetView.state.doc.length
           : target;
-        targetView.dispatch({ selection: EditorSelection.range(start, target, goal), userEvent: 'select.keyboard' });
+        targetView.dispatch({
+          selection: navigationSelection(start, target, entry, goal),
+          userEvent: 'select.keyboard',
+        });
       }
       if (event.shiftKey) setTextRange({ anchor, head: { id, offset: target } });
     });
@@ -348,7 +384,7 @@ export function createOutlineKeyboard(
     if ((event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || event.altKey || event.metaKey || event.ctrlKey) {
       resetVerticalGoal();
       if (selection.goalColumn !== undefined)
-        view.dispatch({ selection: EditorSelection.range(selection.anchor, selection.head) });
+        view.dispatch({ selection: navigationSelection(selection.anchor, selection.head, selection) });
     }
     if (forgetReferenceSpace(event) || slashKey(event) || dateKey(event) || popupKey(event) || fieldKey(event, view))
       return true;
@@ -412,7 +448,7 @@ export function createOutlineKeyboard(
       openTable(false);
       return true;
     }
-    if (event.metaKey && event.key.toLowerCase() === 'z') {
+    if ((event.metaKey || (!mac && event.ctrlKey)) && !event.altKey && event.key.toLowerCase() === 'z') {
       undo(event.shiftKey);
       return true;
     }
@@ -495,12 +531,15 @@ export function createOutlineKeyboard(
         if (event.key === 'Backspace' || event.key === 'Delete') {
           let from = selection.from,
             to = selection.to;
-          if (selection.empty && event.key === 'Backspace')
-            for (const segment of graphemes.segment(context.editor.view.state.doc.sliceString(0, from)))
+          if (selection.empty) {
+            const segment = graphemeAt(
+              context.editor.view.state.doc.toString(),
+              event.key === 'Backspace' ? from - 1 : to,
+            );
+            if (segment) {
               from = segment.index;
-          else if (selection.empty) {
-            const next = graphemes.segment(context.editor.view.state.doc.sliceString(to))[Symbol.iterator]().next();
-            to += next.value?.segment.length ?? 0;
+              to = from + segment.segment.length;
+            }
           }
           context.editor.view.dispatch({ changes: { from, to, insert: '' }, selection: { anchor: from } });
           event.preventDefault();

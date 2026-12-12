@@ -467,6 +467,13 @@ export function createOutlineRows(
                   aria-label={`Edit ${valueProps.field.name} value`}
                   title={`Edit ${valueProps.field.name} value (F2)`}
                   aria-haspopup="dialog"
+                  onKeyDown={event => {
+                    if (event.key !== 'Tab' || selectedSet().size !== 1 || !selectedSet().has(valueProps.id)) return;
+                    if (sheet.key(event, valueProps.id)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }
+                  }}
                   onMouseDown={event => {
                     event.preventDefault();
                     event.stopPropagation();

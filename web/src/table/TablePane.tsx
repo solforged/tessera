@@ -10,7 +10,7 @@ import { titleKey } from '../document/title-key';
 import { BlockText } from '../outline/BlockText';
 import { plainText } from '../outline/names';
 import { EmbedOnPagePicker } from '../outline/ViewPicker';
-import type { OpenTarget, PaneId, TableViewState } from '../core/contract';
+import type { IndexViewState, OpenTarget, PaneId, TableViewState } from '../core/contract';
 import { pendingCaretInput } from '../ui/pending-caret';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
@@ -37,6 +37,7 @@ import {
   chooseSort,
   copyQuery,
   filterLabel,
+  noteIndexQuery,
   noteTableQuery,
   queriesEqual,
   removeQueryField,
@@ -85,7 +86,7 @@ export interface TablePaneProps {
   neighbour?: boolean;
   onActivate(): void;
   onCreate(request: CreateRequest, anchor?: PopupAnchor, options?: CreateOptions): void;
-  onOpen(target: OpenTarget, beside: boolean): void;
+  onOpen(target: OpenTarget, beside: boolean, restore?: IndexViewState): void;
   onTargetChange(target: TableTarget): void;
   onViewChange(view: TableViewState): void;
   onDeletePages?(pages: { id: string; title: string }[]): Promise<void>;
@@ -222,10 +223,12 @@ function TableContent(props: TablePaneProps) {
   const deleting = () => savedViews.deleting() || deletingRow();
   const scrollHost = () => (narrow() ? register : scroll);
 
+  // Reporting a draft also changes the shell target. Keep the opening baseline until the saved read arrives.
+  const targetQuery = props.target.query;
   const queryState = createTableQueryState({
     workshop: props.workshop,
     initialQuery: props.view.query,
-    targetQuery: () => props.target.query,
+    targetQuery,
     targetViewId: viewId,
     saved,
     viewScroll: () => ({ scroll: props.view.scroll, horizontalScroll: props.view.horizontalScroll }),
@@ -496,6 +499,15 @@ function TableContent(props: TablePaneProps) {
     setDefinitions(await props.workshop.api.fields());
     setPopup(null);
     return fieldId!;
+  };
+  const openIndex = (key: string, event: MouseEvent) => {
+    const viewId = props.target.viewId;
+    const draft = noteIndexQuery(queryState.draftQuery(), key);
+    props.onOpen(
+      { kind: 'index', key, viewId, query: viewId ? (saved()?.query ?? targetQuery) : draft },
+      opensBeside(event),
+      viewId ? { scroll: 0, viewId, noteQuery: draft } : undefined,
+    );
   };
   const switchView = (view: View | null) => {
     const next = view?.query ?? untouchedQuery(query());
@@ -1864,21 +1876,7 @@ function TableContent(props: TablePaneProps) {
               fieldsCount={type()?.fields.length}
               cardsCount={type()?.card_templates}
               onCards={event => props.onOpen({ kind: 'cards', typeId: typeId() }, opensBeside(event))}
-              onIndex={event =>
-                props.onOpen(
-                  {
-                    kind: 'index',
-                    key: typeKind()?.key ?? `type:${typeId()}`,
-                    viewId: props.target.viewId,
-                    query: {
-                      ...copyQuery(query()),
-                      note_kind: typeKind()?.key ?? `type:${typeId()}`,
-                      note_view: { layout: 'index', grouping: query().note_view?.grouping ?? 'letter' },
-                    },
-                  },
-                  opensBeside(event),
-                )
-              }
+              onIndex={event => openIndex(typeKind()?.key ?? `type:${typeId()}`, event)}
               onTable={event =>
                 props.onOpen(
                   { kind: 'table', typeId: typeId(), viewId: props.target.viewId, query: copyQuery(query()) },
@@ -1891,22 +1889,7 @@ function TableContent(props: TablePaneProps) {
         </Show>
         <Show when={query().note_kind && !query().type}>
           <div class="type-mode-tabs mode-tabs tab-strip" role="group" aria-label="Note view">
-            <Button
-              onClick={event =>
-                props.onOpen(
-                  {
-                    kind: 'index',
-                    key: query().note_kind!,
-                    viewId: props.target.viewId,
-                    query: {
-                      ...copyQuery(query()),
-                      note_view: { layout: 'index', grouping: query().note_view?.grouping ?? 'letter' },
-                    },
-                  },
-                  opensBeside(event),
-                )
-              }
-            >
+            <Button onClick={event => openIndex(query().note_kind!, event)}>
               List <span class="faint">{missingFields().length ? undefined : result()?.total}</span>
             </Button>
             <Button aria-pressed="true">

@@ -108,6 +108,69 @@ fn arrivals_are_newest_first_direct_journal_children_and_bounded() {
 }
 
 #[test]
+fn restoring_the_only_stream_after_reopen_keeps_its_kind_and_arrivals() {
+    let (dir, mut nb) = fixture();
+    apply(
+        &mut nb,
+        vec![
+            Operation::AddType {
+                id: id(1),
+                base_revision: 1,
+                title: "Stream".into(),
+            },
+            insert(50, 1, None, &format!("[[{}]]", id(21))),
+        ],
+    );
+    let stream = nb.page_by_title("Stream").unwrap().unwrap();
+    let key = format!("type:{}", stream.id);
+    apply(
+        &mut nb,
+        vec![Operation::Delete {
+            id: id(1),
+            base_revision: 2,
+        }],
+    );
+    drop(nb);
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    assert!(
+        nb.note_index()
+            .unwrap()
+            .kinds
+            .iter()
+            .all(|k| k.kind.key != key)
+    );
+    assert!(
+        nb.stream_arrivals(&id(1), "2026-10-12", 100, 200)
+            .unwrap()
+            .is_empty()
+    );
+    let deleted = nb.deleted_pages().unwrap().remove(0);
+    assert_eq!(deleted.block.id, id(1));
+    apply(
+        &mut nb,
+        vec![Operation::Restore {
+            id: deleted.block.id,
+            revision: deleted.block.revision,
+            deletion_id: deleted.deletion_id,
+        }],
+    );
+    drop(nb);
+
+    let mut nb = Workshop::open(dir.path()).unwrap();
+    assert_eq!(nb.page(&id(1)).unwrap().root_manual_types, ["Stream"]);
+    assert_eq!(nb.kind_notes(&key).unwrap().notes[0].id, id(1));
+    assert_eq!(
+        nb.stream_arrivals(&id(1), "2026-10-12", 100, 200)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.block.id)
+            .collect::<Vec<_>>(),
+        [22, 11, 12].map(id)
+    );
+    assert!(nb.check(false).unwrap().ok);
+}
+
+#[test]
 fn filing_excludes_only_whole_row_references_and_undo_restores_arrivals() {
     let (_dir, mut nb) = fixture();
     apply(

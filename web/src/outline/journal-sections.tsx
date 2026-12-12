@@ -195,6 +195,12 @@ export function SectionCapture(props: {
 }) {
   const boxed = () => !props.inline && props.section.id === captureSection(props.workshop.todayTemplate()).id;
   const target = () => sectionTarget(props.workshop.todayTemplate(), props.section.id);
+  const inbox = () => props.section.id === 'inbox';
+  let field!: HTMLInputElement | HTMLTextAreaElement;
+  const leaveInbox = () => {
+    if (captureFocus() === props.section.id) setCaptureFocus(null);
+    field.blur();
+  };
   return (
     <div
       class="section-capture"
@@ -207,6 +213,8 @@ export function SectionCapture(props: {
         workshop={props.workshop}
         contextDate={() => props.workshop.todayDate()}
         section={target()}
+        inlineInbox={inbox()}
+        onCancel={inbox() ? leaveInbox : undefined}
         boxed={boxed()}
         trailing={boxed() ? '⌘E from anywhere' : undefined}
         label={`Capture to ${props.section.name}`}
@@ -216,13 +224,14 @@ export function SectionCapture(props: {
             : `Write in ${props.section.name}…`
         }
         inputRef={input => {
+          field = input;
           if (props.autofocus || captureFocus() === props.section.id) {
             setCaptureFocus(null);
             queueMicrotask(() => input.focus());
           }
         }}
         onSaved={() => {
-          setCaptureFocus(props.section.id);
+          if (!inbox() || document.activeElement === field) setCaptureFocus(props.section.id);
           props.onCaptured?.();
         }}
       />
@@ -243,7 +252,8 @@ export function MissingSections(props: { workshop: WorkshopClient; sections: rea
   const closeIfEmpty = (event: FocusEvent & { currentTarget: HTMLElement }) => {
     // Leaving an empty line puts the trigger back; a line with text keeps its place.
     if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-    if (!event.currentTarget.querySelector('input')?.value) setAdding(null);
+    if (!event.currentTarget.querySelector<HTMLInputElement | HTMLTextAreaElement>('.capture-input')?.value)
+      setAdding(null);
   };
   const inlineCapture = (section: TodaySection) => (
     <SectionCapture workshop={props.workshop} section={section} inline autofocus onCaptured={() => setAdding(null)} />

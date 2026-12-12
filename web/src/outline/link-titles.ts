@@ -1,5 +1,5 @@
 import { insideProtectedSyntax } from '../core/syntax';
-import type { WorkshopClient } from '../document/contract';
+import type { PageDocument, WorkshopClient } from '../document/contract';
 import { foldName } from '../model/names';
 import { isStableReference, isViewReference, textTokens } from '../model/text-tokens';
 import { isJournalReference } from './completion';
@@ -33,7 +33,7 @@ export function typedTitles(text: string): string[] {
 export async function titleTargets(
   workshop: WorkshopClient,
   titles: readonly string[],
-  createPage = (title: string) => workshop.createPage(title),
+  createPage: (title: string) => Promise<string | undefined> = title => workshop.createPage(title),
 ): Promise<TitleTargets> {
   const targets: TitleTargets = new Map();
   for (const title of titles) {
@@ -51,9 +51,33 @@ export async function titleTargets(
       targets.set(key, matches[0]!.page.id);
       continue;
     }
-    targets.set(key, await createPage(title));
+    const target = await createPage(title);
+    if (target) targets.set(key, target);
   }
   return targets;
+}
+
+/** A lookup can outlive a split, a return to the editor, or a change of page. Check before creating as well as writing. */
+export async function linkBlockTitles(workshop: WorkshopClient, doc: PageDocument, id: string, left: () => boolean) {
+  const original = doc.block(id)?.text;
+  if (!original) return;
+  const titles = typedTitles(original);
+  if (!titles.length) return;
+  const held = workshop.open(doc.pageId);
+  try {
+    // Enter queues its editor handoff after committing the row. Even a cached lookup must see that handoff.
+    await Promise.resolve();
+    const targets = await titleTargets(workshop, titles, async title => {
+      if (!left()) return undefined;
+      const text = held.block(id)?.text;
+      return text && (text === original || typedTitles(text).includes(title)) ? workshop.createPage(title) : undefined;
+    });
+    if (!targets.size || !left()) return;
+    const text = held.block(id)?.text;
+    if (text) held.rewriteText(id, text, withLinkedTitles(text, targets));
+  } finally {
+    held.release();
+  }
 }
 
 /** Rewrites resolved names as stable references, retaining the wording of every hand-typed occurrence. */

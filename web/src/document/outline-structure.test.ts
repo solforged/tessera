@@ -4,11 +4,12 @@ import { ulid } from 'ulid';
 import { createApi } from '../api/client';
 import { freePort, startService, type WorkshopService } from '../testing/service';
 import type { Operation } from '../api/types';
-import type { DocumentChange, Edit, PageDocument } from './contract';
+import type { DocumentChange, Edit, PageDocument, RowRange } from './contract';
 import { createWorkshopClient } from '../workflows/workshop';
 import type { Workshop } from '../workflows/workshop';
 import { outlineDrop } from '../outline/drag';
-import { selectionRoots } from '../outline/visibility';
+import { rowRangeIds } from '../outline/selection';
+import { selectionRoots, visibleIds } from '../outline/visibility';
 
 const port = freePort();
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -34,7 +35,7 @@ afterAll(async () => {
   await service?.stop();
 });
 
-async function fixture() {
+async function fixture(extra: [string, string][] = []) {
   const instance = createWorkshopClient({
     baseUrl,
     sessionId: ulid(),
@@ -53,6 +54,7 @@ async function fixture() {
     ['B1', 'B'],
     ['C', 'page'],
     ['D', 'page'],
+    ...extra,
   ];
   const ids: Record<string, string> = { page: ulid() };
   for (const [name] of blocks) ids[name!] = ulid();
@@ -113,6 +115,36 @@ describe('outline structural boundaries', () => {
     expect(doc.canUndo()).toBe(false);
   });
 
+  test.each(['A', 'A2'])('insert below zoom root %s edits its first child and round-trips', async name => {
+    const { doc, instance, ids } = await fixture();
+    const root = ids[name]!;
+    const before = tree(doc);
+    const result = doc.edit({ kind: 'insert', parentId: doc.outline.parentOf(root), after: root, zoomRoot: root });
+    if (!result.ok) throw new Error(result.reason);
+    const id = result.created[0]!;
+    expect(result.caret).toEqual({ id, offset: 0 });
+    expect(visibleIds(doc, root, new Set(), false).slice(0, 2)).toEqual([root, id]);
+    doc.undo();
+    expect(tree(doc)).toEqual(before);
+    expect(doc.redo()).toEqual(result.caret);
+    await instance.flush();
+    expect((await api.block(id)).parent_id).toBe(root);
+  });
+
+  test('zoomed insertion rejects outside parents and sibling anchors without history', async () => {
+    const { doc, instance, ids } = await fixture();
+    const before = tree(doc);
+    for (const [parentId, after] of [
+      [ids.page!, null],
+      [ids.B!, ids.B1!],
+      [ids.A!, ids.B!],
+    ] as const)
+      expect(doc.edit({ kind: 'insert', parentId, after, zoomRoot: ids.A! }).ok).toBe(false);
+    expect(tree(doc)).toEqual(before);
+    expect(instance.queuedChanges()).toBe(0);
+    expect(doc.canUndo()).toBe(false);
+  });
+
   test('zoomed nested outdent keeps following siblings and round-trips exact structure', async () => {
     const { doc, instance, ids } = await fixture();
     const before = tree(doc);
@@ -149,12 +181,28 @@ describe('outline structural boundaries', () => {
     ).toEqual(after);
   });
 
-  test('mixed-depth outdent lifts each selected root from its own parent', async () => {
-    const { doc, instance, ids } = await fixture();
+  test.each([
+    { anchor: 'A2a', head: 'A3' },
+    { anchor: 'A3', head: 'A2a' },
+  ])('mixed-depth outdent keeps only the selected subtrees from $anchor to $head', async ({ anchor, head }) => {
+    const { doc, instance, ids } = await fixture([
+      ['A3a', 'A3'],
+      ['A4', 'A'],
+      ['A5', 'A'],
+    ]);
     const before = tree(doc);
-    expect(doc.edit({ kind: 'outdent', ids: [ids.A2a!, ids.A3!] }).ok).toBe(true);
+    const rows = (range: RowRange) => {
+      const visible = visibleIds(doc, null, new Set(), false);
+      return rowRangeIds(visible, new Map(visible.map((id, i) => [id, i])), range);
+    };
+    const range = { anchor: ids[anchor]!, head: ids[head]! };
+    const selection = { ...range, ids: rows(range) };
+    const at = { id: range.head, offset: 0, selection };
+    expect(doc.edit({ kind: 'outdent', ids: selectionRoots(doc, selection.ids) }, at).ok).toBe(true);
     expect(doc.outline.parentOf(ids.A2a!)).toBe(ids.A!);
     expect(doc.outline.parentOf(ids.A3!)).toBe(ids.page!);
+    expect(rows(selection)).toEqual([ids.A2a!, ids.A3!]);
+    expect(rows(range)).toEqual([ids.A2a!, ids.A4!, ids.A5!, ids.A3!]);
     const after = tree(doc);
     await instance.flush();
     expect(
@@ -164,11 +212,21 @@ describe('outline structural boundaries', () => {
         depth: row.depth,
       })),
     ).toEqual(after);
-    doc.undo();
+    expect(doc.undo()?.selection).toMatchObject(range);
     await instance.flush();
     expect(tree(doc)).toEqual(before);
-    doc.redo();
+    const redone = doc.redo()!;
     await instance.flush();
+    expect(tree(doc)).toEqual(after);
+    expect(redone.selection).toMatchObject(range);
+    const targets = selectionRoots(doc, rows(redone.selection!));
+    expect(doc.edit({ kind: 'delete', ids: targets }, redone).ok).toBe(true);
+    await instance.flush();
+    const removed = new Set([ids.A2a, ids.A3, ids.A3a]);
+    expect((await api.page(ids.page!)).rows.map(row => row.block.id)).toEqual(
+      after.filter(row => !removed.has(row.id)).map(row => row.id),
+    );
+    expect(rows(doc.undo()!.selection!)).toEqual([ids.A2a!, ids.A3!]);
     expect(tree(doc)).toEqual(after);
   });
 

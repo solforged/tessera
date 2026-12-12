@@ -98,7 +98,7 @@ import { readTagRegistry } from './references';
 import { eyebrowNamesTag, noteKindIcon } from '../notes/kinds';
 import { aliasesInHeader } from '../notes/aliases';
 import { foldName, nameMenuItems, resolveName } from './names';
-import { titleTargets, typedTitles, withLinkedTitles } from './link-titles';
+import { linkBlockTitles } from './link-titles';
 import { createCitationSources, createCitedSources, hasCitationDetail } from './source-reads';
 import { HeldReadings } from './HeldReadings';
 import { ReadRegister } from './ReadRegister';
@@ -583,7 +583,11 @@ function Pane(props: OutlinePaneProps) {
   });
   /** Leaving a block converts `Name::` shorthand and links hand-typed `[[Title]]`; true when a field conversion started. */
   function commitFieldEntry(id: string, focus = true, afterEnter = false) {
-    linkTitles(id);
+    // Restoring a caret after an edit or history travel isn't another instruction to link the old row.
+    if (!focusRestoresPending) linkTitles(id);
+    return commitShorthand(id, focus, afterEnter);
+  }
+  function commitShorthand(id: string, focus: boolean, afterEnter = false) {
     settleFreshField(id);
     offerTemplateField(doc.outline.parentOf(id));
     const block = doc.block(id);
@@ -643,28 +647,18 @@ function Pane(props: OutlinePaneProps) {
         reason => setMessage(reason instanceof Error ? reason.message : String(reason)),
       );
   }
-  /** A hand-typed name links only when one page owns it; ambiguous names wait for a choice. */
-  const linking = new Set<string>();
+  const linking = new Map<string, string>();
   function linkTitles(id: string) {
-    if (pendingReference(id)) return;
-    const titles = typedTitles(doc.block(id)?.text ?? '');
-    if (!titles.length || linking.has(id)) return;
-    linking.add(id);
-    void (async () => {
-      try {
-        const targets = await titleTargets(props.workshop, titles);
-        const current = doc.block(id)?.text;
-        if (disposed || editing() === id || !current) return;
-        const next = withLinkedTitles(current, targets);
-        if (next === current) return;
-        const result = doc.edit({ kind: 'text', id, text: next }, caret());
-        if (!result.ok) setMessage(result.reason);
-      } catch (error) {
+    const text = doc.block(id)?.text;
+    if (!text?.includes('[[') || pendingReference(id) || linking.get(id) === text) return;
+    linking.set(id, text);
+    void linkBlockTitles(props.workshop, doc, id, () => (disposed || editing() !== id) && !pendingReference(id))
+      .catch(error => {
         if (!disposed) setMessage(error instanceof Error ? error.message : String(error));
-      } finally {
-        linking.delete(id);
-      }
-    })();
+      })
+      .finally(() => {
+        if (linking.get(id) === text) linking.delete(id);
+      });
   }
 
   const [sourceFieldsVisible, setSourceFieldsVisible] = createSignal(initial.sourceFieldsVisible ?? false);
@@ -797,10 +791,11 @@ function Pane(props: OutlinePaneProps) {
         range = rowRange(),
         text = textRange();
       if (range)
-        for (const id of selectionIds(rows, {
-          anchor: { id: range.anchor, offset: 0 },
-          head: { id: range.head, offset: 0 },
-        }))
+        for (const id of range.ids ??
+          selectionIds(rows, {
+            anchor: { id: range.anchor, offset: 0 },
+            head: { id: range.head, offset: 0 },
+          }))
           retained.add(id);
       if (text) for (const id of selectionIds(rows, text)) retained.add(id);
       const revealed = revealedFields();
@@ -886,14 +881,16 @@ function Pane(props: OutlinePaneProps) {
       const active = new Set([editing(), selected()]);
       const row = rowRange(),
         text = textRange();
-      const ranges = [row ? [row.anchor, row.head] : null, text ? [text.anchor.id, text.head.id] : null].flatMap(
-        range => {
-          if (!range) return [];
-          const a = doc.outline.indexOf(range[0]!),
-            b = doc.outline.indexOf(range[1]!);
-          return a < 0 || b < 0 ? [] : [[Math.min(a, b), Math.max(a, b)]];
-        },
-      );
+      if (row?.ids) for (const id of row.ids) active.add(id);
+      const ranges = [
+        row && !row.ids ? [row.anchor, row.head] : null,
+        text ? [text.anchor.id, text.head.id] : null,
+      ].flatMap(range => {
+        if (!range) return [];
+        const a = doc.outline.indexOf(range[0]!),
+          b = doc.outline.indexOf(range[1]!);
+        return a < 0 || b < 0 ? [] : [[Math.min(a, b), Math.max(a, b)]];
+      });
       const omitted = new Set<string>();
       for (const candidate of fieldCandidates()) {
         if (
@@ -1372,20 +1369,23 @@ function Pane(props: OutlinePaneProps) {
       intent.kind === 'heading' ||
       intent.kind === 'addType' ||
       intent.kind === 'removeType';
-    if (intent.kind === 'indent' || intent.kind === 'outdent' || intent.kind === 'move')
+    if (intent.kind === 'indent' || intent.kind === 'outdent' || intent.kind === 'move' || intent.kind === 'insert')
       intent = { ...intent, zoomRoot: zoom() };
     const before = ids();
     const previousCaret = caret();
-    const selection = rowRange() ?? (selected() && !editing() ? { anchor: selected()!, head: selected()! } : undefined);
+    const range = rowRange();
+    const movedRange = rearrange && range ? { ...range, ids: selectedIds() } : null;
+    const selection =
+      movedRange ?? range ?? (selected() && !editing() ? { anchor: selected()!, head: selected()! } : undefined);
     const epoch = focusEpoch;
     let result: EditResult | undefined;
     focusRestoresPending++;
     viewportController.markSlideRemoval(intent.kind === 'delete');
-    measure('structural', () =>
-      anchored(() => {
-        result = doc.edit(intent, previousCaret ? { ...previousCaret, selection } : null);
-      }),
-    );
+    const edit = () => {
+      result = doc.edit(intent, previousCaret ? { ...previousCaret, selection } : null);
+      if (result.ok && movedRange) setRowRange(movedRange);
+    };
+    measure('structural', () => anchored(() => batch(edit)));
     if (!result || !result.ok) {
       viewportController.markSlideRemoval(false);
       focusRestoresPending--;
@@ -1403,7 +1403,7 @@ function Pane(props: OutlinePaneProps) {
     setTextRange(null);
     if (!keepSelection) setRowRange(null);
     const next = result.caret;
-    if (next && keepEditing) revealRow(next.id);
+    if (next && (keepEditing || rearrange)) revealRow(next.id);
     if (next)
       queueMicrotask(() => {
         try {
@@ -1446,9 +1446,9 @@ function Pane(props: OutlinePaneProps) {
         try {
           if (disposed || !props.active || focusEpoch !== epoch) return;
           const target = result.range?.head ?? result;
-          if (result.selection) {
-            const anchor = result.selection.anchor,
-              head = result.selection.head;
+          const selection = result.selection;
+          if (selection) {
+            const { anchor, head } = selection;
             if (!indices().has(anchor) || !indices().has(head)) {
               selectSurvivor(head, before);
               return;
@@ -1460,7 +1460,7 @@ function Pane(props: OutlinePaneProps) {
               setEditing(null);
               setSelected(head);
               setCaret({ id: head, offset: result.offset });
-              setRowRange(anchor === head ? null : { anchor, head });
+              setRowRange(anchor === head ? null : selection);
             });
             props.onVimMode(props.vim ? 'outline' : null);
             scroll.focus({ preventScroll: true });
@@ -2073,7 +2073,8 @@ function Pane(props: OutlinePaneProps) {
         if (!id) return;
         setEditorFocused(false);
         doc.holdTag(id, pendingType(id));
-        if (editing() === id) commitFieldEntry(id, false);
+        // Find and other temporary focus changes leave the paired reference query in progress.
+        if (editing() === id) commitShorthand(id, false);
         queueMicrotask(() => {
           if (disposed || composition() || valueEditorId() === id) return;
           const replacement = pruneEmptyValue(id);

@@ -1,7 +1,18 @@
 import { describe, expect, test } from 'bun:test';
-import { entryAnchor } from './templates';
+import { entryAnchor, nextValueToFill } from './templates';
 
 const template = ['author', 'published', 'status', 'rating'];
+
+test('Tab and Shift-Tab visit every live attendee before leaving the field', () => {
+  const values = ['first', 'archived', 'second'];
+  const live = (id: string) => id !== 'archived';
+  expect(nextValueToFill(values, live, false)).toBe('first');
+  expect(nextValueToFill(values, live, false, 'first')).toBe('second');
+  expect(nextValueToFill(values, live, false, 'second')).toBeUndefined();
+  expect(nextValueToFill(values, live, true)).toBe('second');
+  expect(nextValueToFill(values, live, true, 'second')).toBe('first');
+  expect(nextValueToFill(values, live, true, 'first')).toBeUndefined();
+});
 
 describe('entryAnchor', () => {
   test('a template field follows the last entry that comes earlier in the template', () => {

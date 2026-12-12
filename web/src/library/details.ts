@@ -88,6 +88,26 @@ export const emptyMetadata = (): ExtractedMetadata => ({
   description: null,
   cover: null,
 });
+
+const manualTextFields = [
+  'title',
+  'subtitle',
+  'published',
+  'publisher',
+  'volume',
+  'issue',
+  'page_range',
+  'language',
+] as const;
+
+export function hasManualDetails(metadata: ExtractedMetadata): boolean {
+  return (
+    manualTextFields.some(field => metadata[field]?.trim()) ||
+    metadata.creators.some(creator => creator.name.trim()) ||
+    metadata.identifiers.some(value => value.trim())
+  );
+}
+
 type OrdinaryField = Exclude<SourceField, 'title' | 'creators' | 'citationKey' | 'state' | 'tags'>;
 const fields: Record<OrdinaryField, readonly [string, FieldKind]> = {
   subtitle: ['subtitle', 'text'],
