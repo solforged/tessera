@@ -29,8 +29,8 @@ run = "bun run --cwd web dev"
 [tasks."web:build"]
 description = "Typecheck and build the editor into web/dist"
 depends = ["deps"]
-sources = ["web/src/**/*", "web/public/**/*", "web/index.html", "web/package.json", "web/bun.lock", "web/vite.config.ts", "web/tsconfig.json"]
-outputs = ["web/dist/index.html"]
+sources = ["web/src/**/*", "web/public/**/*", "web/index.html", "web/theme-boot.js", "web/package.json", "web/bun.lock", "web/vite.config.ts", "web/tsconfig.json"]
+outputs = ["web/dist/index.html", "web/dist/theme-boot.js"]
 run = "bun run --cwd web build"
 
 # The document tests drive a real service. They start the debug tessera in
@@ -141,6 +141,6 @@ cargo clippy -p tessera-web -p tessera-api -p tessera-core --target wasm32-unkno
 [tasks."mobile:pages"]
 description = "Build the Android and iOS apps' pages into web/dist-mobile"
 depends = ["deps"]
-sources = ["web/src/**/*", "web/mobile.html", "web/package.json", "web/bun.lock", "web/vite.config.ts", "web/tsconfig.json"]
-outputs = ["web/dist-mobile/mobile.html"]
+sources = ["web/src/**/*", "web/mobile.html", "web/theme-boot.js", "web/package.json", "web/bun.lock", "web/vite.config.ts", "web/tsconfig.json"]
+outputs = ["web/dist-mobile/mobile.html", "web/dist-mobile/theme-boot.js"]
 run = "bun run --cwd web build:mobile"
