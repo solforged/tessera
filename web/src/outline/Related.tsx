@@ -3,9 +3,8 @@ import { For, Show, createEffect, createMemo, createResource, createSignal, onCl
 import type { Block, IncomingFieldValue, Mention, ReferenceGroup } from '../api/types';
 import { loadWorks } from '../library/PersonWorks';
 import { sourceByline } from '../library/query';
-import type { OutlineIndex } from '../document/outline-index';
 import { linkMentionEdit } from '../document/link-mention';
-import { isStableReference, textTokens } from '../model/text-tokens';
+import { hasCitationDetail, isStableReference, textTokens } from '../model/text-tokens';
 import { journalLabel, relativeDate } from '../tasks/relative-date';
 import { isPhone } from '../ui/viewport';
 import { createWorkTest } from './source';
@@ -19,9 +18,9 @@ import { createSettledChanges } from '../ui/loading';
 import { isVirtualJournal, readJournalRelated } from './related-reads';
 import { IncomingRelations, isProjectField } from './RelationLines';
 import type { HolderRelation } from './Apparatus';
-import { hasCitationDetail } from './source-reads';
 import { typeKeys } from '../fields/templates';
 import { createRetainedOpen } from './retained-open';
+import { positionRows } from './read-register';
 
 export function createOutlineRelated(
   context: Pick<OutlineContext, 'props' | 'doc' | 'zoom' | 'zoomTo' | 'localPositions'>,
@@ -43,15 +42,14 @@ export function createOutlineRelated(
     doc.root()?.kind === 'page' && doc.root()?.revision === 0
       ? false
       : `${props.pageId}:${relatedVersion()}:${props.workshop.connection() === 'live'}:${isVirtualJournal(doc.root())}:${!!doc.root()?.question}`;
+  // The questions are read from the few rows the document lists, in outline order: the order of the answers shown.
   const subjects = createMemo(() => {
-    doc.outline.version();
     doc.archivedVersion();
-    const ids = [props.pageId];
-    for (let at = 0; at < doc.outline.size(); at++) {
-      const id = doc.outline.idAt(at);
-      if (doc.block(id)?.question && !doc.isArchived(id)) ids.push(id);
-    }
-    return ids.join(',');
+    const questions = doc
+      .capabilityIds('question')
+      .filter(id => doc.block(id)?.question && !doc.isArchived(id) && doc.outline.indexOf(id) >= 0)
+      .sort((a, b) => doc.outline.indexOf(a) - doc.outline.indexOf(b));
+    return [props.pageId, ...questions].join(',');
   });
   onCleanup(() => {
     relatedRequests?.abort();
@@ -219,10 +217,10 @@ export function createOutlineRelated(
       const add = (id: string | null | undefined) => {
         if (id && id !== props.pageId && !seen.includes(id)) seen.push(id);
       };
-      (doc.outline as OutlineIndex).each(0, doc.outline.size(), row => {
-        const position = doc.block(row.id)?.position;
+      for (const id of positionRows(doc, true)) {
+        const position = doc.block(id)?.position;
         if (position?.subject_id === props.pageId) add(position.holder_id);
-      });
+      }
       for (const id of related()?.aboutHolders ?? []) add(id);
       return seen;
     },
@@ -236,9 +234,7 @@ export function createOutlineRelated(
   const perspectives = createMemo(
     () => {
       const ids = new Set<string>();
-      (doc.outline as OutlineIndex).each(0, doc.outline.size(), row => {
-        if (doc.block(row.id)?.position?.subject_id === props.pageId && !doc.isArchived(row.id)) ids.add(row.id);
-      });
+      for (const id of positionRows(doc)) if (doc.block(id)?.position?.subject_id === props.pageId) ids.add(id);
       for (const row of related()?.about ?? []) ids.add(row.block.id);
       return ids;
     },

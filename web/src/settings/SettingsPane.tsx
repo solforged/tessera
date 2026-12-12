@@ -28,7 +28,17 @@ import {
   workshopsHome,
 } from './notebooks';
 import { AgentSettings } from '../agent/AgentSettings';
-import { deviceZone as currentDeviceZone, isoDate, isoMinute, workshopZone, zoneAliases as aliases } from './time';
+import {
+  deviceZone as currentDeviceZone,
+  isoDate,
+  isoMinute,
+  matchZones,
+  workshopZone,
+  zoneChoices,
+  zoneLabel,
+  zoneOffset,
+} from './time';
+import type { ZoneChoice } from './time';
 import { TodaySettings } from './TodaySettings';
 import { PhoneAbout } from './About';
 import { Choice, SettingSwitch } from './Choice';
@@ -185,33 +195,16 @@ export function SettingsPane(props: {
     }
   };
   const deviceZone = currentDeviceZone();
-  const available = Intl.supportedValuesOf('timeZone').map(value => aliases[value] ?? value);
   const zone = workshopZone(props.workshop);
   const [zoneTime, setZoneTime] = createSignal(Date.now());
-  const zoneLabel = (value: string) => {
-    const offset = new Intl.DateTimeFormat('en', { timeZone: value, timeZoneName: 'shortOffset' })
-      .formatToParts(zoneTime())
-      .find(part => part.type === 'timeZoneName')!.value;
-    const city = value === 'UTC' ? 'Coordinated Universal Time' : value.split('/').at(-1)!.replace(/_/g, ' ');
-    return `${city} · ${offset.replace(/^GMT/, 'UTC').replace('-', '−')}${offset === 'GMT' || offset === 'UTC' ? '+0' : ''}`;
-  };
-  const zones = createMemo(() => {
-    const rows = [...new Set([zone(), 'UTC', ...available])]
-      .filter(id => id !== deviceZone)
-      .map(id => ({ id, label: zoneLabel(id) }));
-    return [{ id: deviceZone, label: zoneLabel(deviceZone) }, ...rows.sort((a, b) => a.label.localeCompare(b.label))];
-  });
   const [zoneAnchor, setZoneAnchor] = createSignal<HTMLElement | null>(null);
   const [zoneQuery, setZoneQuery] = createSignal('');
-  const zoneRows = createMemo(() => {
-    const needle = zoneQuery().trim().toLocaleLowerCase().replace(/_/g, ' ');
-    return zones().filter(value =>
-      `${value.label} ${value.id} ${value.id === deviceZone ? 'device' : ''}`
-        .toLocaleLowerCase()
-        .replace(/_/g, ' ')
-        .includes(needle),
-    );
-  });
+  // The zones are listed only while the picker is open, and keep their last rows when it closes, so it never redraws them empty.
+  const zones = createMemo<ZoneChoice[]>(previous => (zoneAnchor() ? zoneChoices(deviceZone, zone()) : previous), []);
+  const zoneRows = createMemo<ZoneChoice[]>(
+    previous => (zoneAnchor() ? matchZones(zones(), zoneQuery(), id => zoneOffset(id, zoneTime())) : previous),
+    [],
+  );
   let region!: HTMLDivElement;
   // Devices: the Mac shares and pairs; the phone copies. The browser demo does not sync.
   const devices = !EMBEDDED || MOBILE;
@@ -287,7 +280,7 @@ export function SettingsPane(props: {
         {aside}
       </h2>
     );
-  const zoneText = () => zones().find(value => value.id === zone())?.label ?? '';
+  const zoneText = () => zoneLabel(zone(), zoneTime());
   const diagnostics = (value: WorkshopInfo) => (
     <dl>
       <dt>Id</dt>
@@ -541,13 +534,14 @@ export function SettingsPane(props: {
             </Group>
             <Show when={zoneAnchor()}>
               {anchor => (
-                <Picker<{ id: string; label: string }>
+                <Picker<ZoneChoice>
                   anchor={anchor()}
                   placement="below"
                   class="settings-zone-picker"
                   width={360}
                   label="Choose time zone"
                   autofocus={!phone()}
+                  rowHeight={52}
                   onDismiss={() => {
                     setZoneAnchor(null);
                     setZoneQuery('');
@@ -570,10 +564,10 @@ export function SettingsPane(props: {
                         <Icon name="check" />
                       </Show>
                       <span class="settings-zone-text">
-                        <span>{value.label}</span>
+                        <span>{zoneLabel(value.id, zoneTime())}</span>
                         <span class="settings-zone-id">
                           {value.id}
-                          {value.id === deviceZone ? ' · Device' : ''}
+                          {value.device ? ' · Device' : ''}
                         </span>
                       </span>
                     </>

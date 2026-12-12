@@ -16,6 +16,7 @@ import { FieldPicker } from '../fields/FieldPicker';
 import { RelationPicker } from '../fields/RelationPicker';
 import { writeFieldValue } from '../fields/value-editor';
 import type { RelationPickIntent } from '../document/contract';
+import type { OutlineIndex } from '../document/outline-index';
 import { fieldHide } from '../core/hide';
 import { isPhone } from '../ui/viewport';
 import { entryAnchor, nextValueToFill, typeKeys } from '../fields/templates';
@@ -30,6 +31,8 @@ import { pendingCaretInput } from '../ui/pending-caret';
 import { TaskFieldBed } from '../tasks/TaskFieldBed';
 import { taskFieldName, type TaskFieldName } from '../tasks/task-fields';
 import { newTask } from '../tasks/quick-date';
+
+const noKeys: readonly string[] = [];
 
 interface SheetState {
   owner: string;
@@ -105,6 +108,8 @@ export function createFieldSheet(
     | 'showNotice'
     | 'templateFor'
     | 'requiredFor'
+    | 'anyTemplate'
+    | 'hasTemplate'
     | 'baseDepth'
     | 'setSelected'
     | 'editAt'
@@ -134,6 +139,8 @@ export function createFieldSheet(
     apply,
     setMessage,
     templateFor,
+    anyTemplate,
+    hasTemplate,
     baseDepth,
   } = context;
   const [taskRequest, setTaskRequest] = createSignal<{ owner: string; field?: TaskFieldName; opener?: HTMLElement }>();
@@ -150,41 +157,71 @@ export function createFieldSheet(
     setTaskRequest({ owner, field, opener });
   }
   const fieldOf = (id: string) => definitionsById().get(fieldEntryId(doc.block(id)?.text ?? '') ?? '');
-  const memberships = new Map<string, readonly string[]>();
+  // The type keys of each tagged row, with the text they came from, as of the last owner scan. Only a note whose
+  // types have a template ever fills it; unchanged text is not tokenized again.
+  let memberships = new Map<string, { text: string; keys: readonly string[] }>();
   const [membershipVersion, setMembershipVersion] = createSignal(0);
   // Inspect only committed changed blocks for tag changes; ordinary value typing never invalidates the owner scan.
   createEffect(
     on(props.workshop.lastChange, change => {
+      if (!anyTemplate()) return;
       let changed = false;
       for (const block of change?.blocks ?? []) {
-        const previous = memberships.get(block.id);
-        if (!previous) continue;
+        if (block.page_id !== doc.pageId) continue;
+        const previous = memberships.get(block.id)?.keys ?? noKeys;
         const next = typeKeys(block.text, []);
         if (previous.length !== next.length || previous.some((key, index) => key !== next[index])) changed = true;
       }
       if (changed) setMembershipVersion(value => value + 1);
     }),
   );
-  // Only blocks with entries, type memberships or apparatus get per-owner memos/resources.
+  // Only blocks with entries, a template or apparatus get per-owner memos/resources. The document lists the few rows
+  // holding a task, project, perspective, manual types or an entry-shaped text; tags are read only while some type has
+  // a template, and only a tag with one makes its row an owner. The page itself is always an owner.
   const candidates = createMemo(() => {
     doc.outline.version();
     doc.archivedVersion();
     membershipVersion();
     const known = definitionsById(),
-      owners = new Set<string>();
-    memberships.clear();
+      owners = new Set<string>([props.pageId]);
     const consider = (id: string) => {
-      const block = doc.block(id);
-      if (!block || doc.isArchived(id)) return;
-      const text = untrack(() => block.text),
-        keys = typeKeys(text, []);
-      memberships.set(id, keys);
-      if (block.task || block.project || block.position || block.manual_types.length || keys.length) owners.add(id);
-      if (known.has(fieldEntryId(text) ?? '')) owners.add(doc.outline.parentOf(id));
+      if (!doc.isArchived(id)) owners.add(id);
     };
-    consider(props.pageId);
-    for (let index = 0; index < doc.outline.size(); index++) consider(doc.outline.idAt(index));
-    return [...owners];
+    for (const id of doc.capabilityIds('task')) consider(id);
+    for (const id of doc.capabilityIds('project')) consider(id);
+    for (const row of doc.citingRows()) if (row.subject !== null) consider(row.id);
+    for (const id of doc.capabilityIds('entry'))
+      if (!doc.isArchived(id) && known.has(fieldEntryId(doc.block(id)?.text ?? '') ?? ''))
+        owners.add(doc.outline.parentOf(id));
+    const tagged = new Map<string, { text: string; keys: readonly string[] }>();
+    if (anyTemplate()) {
+      for (const id of doc.capabilityIds('manual')) {
+        const block = doc.block(id);
+        if (
+          block &&
+          !doc.isArchived(id) &&
+          hasTemplate(
+            typeKeys(
+              untrack(() => block.text),
+              block.manual_types,
+            ),
+          )
+        )
+          owners.add(id);
+      }
+      (doc.outline as OutlineIndex).each(0, Infinity, row => {
+        if (doc.isArchived(row.id)) return;
+        const text = untrack(() => doc.block(row.id)?.text ?? '');
+        if (!text.includes('#')) return;
+        const previous = memberships.get(row.id);
+        const entry = previous?.text === text ? previous : { text, keys: typeKeys(text, []) };
+        tagged.set(row.id, entry);
+        if (hasTemplate(entry.keys)) owners.add(row.id);
+      });
+    }
+    memberships = tagged;
+    // Areas stack in outline order, the page first.
+    return [...owners].sort((a, b) => doc.outline.indexOf(a) - doc.outline.indexOf(b));
   });
   function stateFor(owner: string, subjects: readonly string[] = []): SheetState {
     const known = definitionsById(),
@@ -264,15 +301,19 @@ export function createFieldSheet(
       closed = folds();
     const entries = new Map<string, string>();
     for (const state of all.values()) for (const entry of state.entries) entries.set(entry.id, state.owner);
+    // An owner's area follows the last shown row under its entries. Only entries anchor, so a page without any walks
+    // no rows, and one with some walks only their subtrees.
     const anchors = new Map<string, string>();
-    for (const row of rows.keys()) {
-      for (let id = row; id !== props.pageId; ) {
-        const owner = entries.get(id);
-        if (owner) anchors.set(owner, row);
-        const parent = doc.outline.parentOf(id);
-        if (parent === id) break;
-        id = parent;
-      }
+    const anchored = new Map<string, number>();
+    for (const [entry, owner] of entries) {
+      const start = doc.outline.indexOf(entry);
+      if (start < 0) continue;
+      (doc.outline as OutlineIndex).each(start, doc.outline.subtreeEnd(start), row => {
+        const at = rows.get(row.id);
+        if (at === undefined || at <= (anchored.get(owner) ?? -1)) return;
+        anchored.set(owner, at);
+        anchors.set(owner, row.id);
+      });
     }
     const byAnchor = new Map<string, PlacedSheet[]>();
     for (const state of all.values()) {

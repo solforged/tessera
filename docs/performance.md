@@ -34,6 +34,18 @@ Rules that follow from the budgets:
 - Undo history and drafts grow with the number of edits, not with page size
   times edits.
 
+### Long notes and large tables
+
+Compare the same edit on notes of 100, 2,000 and 10,000 rows. Type in a short
+row, then zoom in and repeat. Open the same note in a second pane and check
+both copies. Count how many unchanged rows the edit reads, separately from the
+time it takes. A short edit should not cost more because a note has more rows.
+
+For Find, measure when the first result appears and when the preview shows the
+match. Count the rows in the preview and the requests for the same note while
+moving between results. For tables, count both grid rows and cards as more rows
+load. Only the layout in view should have rows.
+
 ## Baseline from the prototype
 
 The prototype was measured on an Apple M5 Max in headless Chrome 151 with a

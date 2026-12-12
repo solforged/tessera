@@ -124,5 +124,12 @@ export function createTemplateCache(
       known = required();
     return new Set(keys.flatMap(key => known.get(ids.get(key) ?? '') ?? []));
   }
-  return { templateFor, requiredFor };
+  /** Whether any type has a template at all; until one does, no block has template fields from its types. */
+  const anyTemplate = () => typeIds().size > 0;
+  /** Whether a type named by `keys` has a template, whether or not its order has loaded yet. */
+  const hasTemplate = (keys: readonly string[]) => {
+    const ids = typeIds();
+    return keys.some(key => ids.has(key));
+  };
+  return { templateFor, requiredFor, anyTemplate, hasTemplate };
 }

@@ -14,8 +14,8 @@ import {
   onMount,
   untrack,
 } from 'solid-js';
-import type { FieldDefinition, PositionQuestion } from '../api/types';
-import type { Edit, EditResult, PageDocument, TextRange } from '../document/contract';
+import type { FieldDefinition, Fields, NoteKind, PositionQuestion } from '../api/types';
+import type { Edit, EditResult, PageDocument, TextRange, WorkshopClient } from '../document/contract';
 import { depthStops } from '../core/contract';
 import type { Caret, Depth } from '../core/contract';
 import type { OutlinePaneProps } from './contract';
@@ -29,7 +29,6 @@ import { isCatalogueField } from '../library/details';
 import { fieldHide } from '../core/hide';
 import { hasValueEditor } from '../fields/value-options';
 import { PersonWorks } from '../library/PersonWorks';
-import type { OutlineIndex } from '../document/outline-index';
 import { spokenJournalDate } from '../tasks/journal-date';
 import { DatePicker } from '../tasks/DatePicker';
 import { JournalResurface } from '../tasks/JournalResurface';
@@ -58,7 +57,6 @@ import {
   visibleIds,
 } from './visibility';
 import type { DepthFilter, HiddenFieldEntry } from './visibility';
-import { glossEntry } from './gloss';
 import { positionFields, positionSource as sharedPositionSource } from './perspectives';
 import {
   createFieldEntryConversion,
@@ -87,7 +85,7 @@ import { createOutlineImages } from './Images';
 import { createOutlineRelated } from './Related';
 import { Arrivals } from './Arrivals';
 import { createFieldSheet } from './field-sheet';
-import { fieldBedRows, fieldRole } from '../fields/roles';
+import { definedFieldEntries, fieldBedRows, fieldRole } from '../fields/roles';
 import { createCapabilityPopups } from './CapabilityPopups';
 import { createRelationActions } from './RelationActions';
 import { createViewEmbedActions } from './ViewPicker';
@@ -99,10 +97,19 @@ import { eyebrowNamesTag, noteKindIcon } from '../notes/kinds';
 import { aliasesInHeader } from '../notes/aliases';
 import { foldName, nameMenuItems, resolveName } from './names';
 import { linkBlockTitles } from './link-titles';
-import { createCitationSources, createCitedSources, hasCitationDetail } from './source-reads';
+import { createCitedSources, createPageCitations } from './source-reads';
 import { HeldReadings } from './HeldReadings';
 import { ReadRegister } from './ReadRegister';
-import { localPositionCount, readingDisagreementRows, readingRegister, readingSlipRows } from './read-register';
+import {
+  isReadingSubject,
+  localPositionCount,
+  outlineRegister,
+  positionRows,
+  readingDisagreementRows,
+  readingRegister,
+  readingSlipRows,
+  sameRegister,
+} from './read-register';
 import { typeTokenAt } from './type-completion';
 import { createOutlineHeaderActions, OutlineEditingBar, OutlineHeader } from './OutlineHeader';
 import { createOutlineSelection } from './selection';
@@ -112,6 +119,41 @@ import './read-register.css';
 const ComparePane = lazy(() => import('../compare/ComparePane').then(module => ({ default: module.ComparePane })));
 
 const storedFolds = new Map<string, Set<string>>();
+/** What the service last said to a read that holds back a note's first paint, and the change count and connection it was read under. */
+interface WarmRead<T> {
+  changed: number;
+  live: boolean;
+  value: T;
+}
+/** Reopening a note paints at once from these while the service confirms. Kinds go with their document, fields with the workshop. */
+const warmFields = new WeakMap<WorkshopClient, WarmRead<Fields>>();
+const warmKinds = new WeakMap<PageDocument, WarmRead<NoteKind[]>>();
+/** The start value for a read that was already answered under this change count and connection. */
+function warmStart<T>(read: WarmRead<T> | undefined, changed: number, live: boolean) {
+  return read && read.changed === changed && read.live === live ? { initialValue: read.value } : undefined;
+}
+
+const noRows: string[] = [];
+const noIds = new Set<string>();
+const noEntries: ReadonlyMap<string, FieldDefinition> = new Map();
+
+/** A recomputation that lands on the same rows disturbs nothing downstream. */
+function sameIds(a: readonly string[], b: readonly string[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+  return true;
+}
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>) {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+function sameEntries(a: ReadonlyMap<string, FieldDefinition>, b: ReadonlyMap<string, FieldDefinition>) {
+  if (a.size !== b.size) return false;
+  for (const [id, field] of a) if (b.get(id) !== field) return false;
+  return true;
+}
 
 export function OutlinePane(props: OutlinePaneProps) {
   return (
@@ -129,21 +171,20 @@ function Pane(props: OutlinePaneProps) {
   const journalPeriod = untrack(() => props.journalPeriod);
   const reading = () => props.projection === 'read' && !zoom();
   const [readDisclosures, setReadDisclosures] = createSignal(new Set(initial.readDisclosures ?? []));
+  const readingSubject = createMemo(() => isReadingSubject(doc));
+  // The few perspectives are found through the document's capability index, never by scanning every row.
   const readingSubjects = createMemo(() => {
-    doc.outline.version();
-    doc.archivedVersion();
     const subjects = new Set([props.pageId]);
-    for (let at = 0; at < doc.outline.size(); at++) {
-      const id = doc.outline.idAt(at),
-        position = doc.block(id)?.position;
-      if (position && !doc.isArchived(id) && doc.block(position.subject_id)?.question)
-        subjects.add(position.subject_id);
+    for (const id of positionRows(doc)) {
+      const subject = doc.block(id)?.position?.subject_id;
+      if (subject && doc.block(subject)?.question) subjects.add(subject);
     }
     return [...subjects].join(',');
   });
+  // An ordinary note reads no perspectives, so opening it asks the service for none.
   const [positionQuestions] = createResource(
     () =>
-      !creatingRoot() && doc.root()?.kind === 'page'
+      !creatingRoot() && doc.root()?.kind === 'page' && (props.projection === 'read' || readingSubject())
         ? ([readingSubjects(), props.workshop.changed('inquiry'), props.workshop.connection() === 'live'] as const)
         : false,
     async ([subjects]) => {
@@ -347,7 +388,12 @@ function Pane(props: OutlinePaneProps) {
   const live = createMemo(() => props.workshop.connection() === 'live');
   const [fields] = createResource(
     () => [props.workshop.changed('fields'), live()] as const,
-    () => props.workshop.api.fields(),
+    async ([changed, connected]) => {
+      const value = await props.workshop.api.fields();
+      warmFields.set(props.workshop, { changed, live: connected, value });
+      return value;
+    },
+    untrack(() => warmStart(warmFields.get(props.workshop), props.workshop.changed('fields'), live())),
   );
   const definitions = createMemo(
     () => {
@@ -379,34 +425,49 @@ function Pane(props: OutlinePaneProps) {
   );
   const definitionsById = createMemo(() => new Map(definitions().map(field => [field.id, field])));
   const definitionsByName = createMemo(() => new Map(definitions().map(field => [field.name.toLowerCase(), field])));
+  // Every defined field entry on the page, in outline order. The document lists the rows shaped like an entry, so
+  // no row is read to find them; every projection asks this map instead of re-reading text.
+  const fieldEntryMap = createMemo(
+    () => {
+      const known = definitionsById();
+      return known.size ? definedFieldEntries(doc, known) : noEntries;
+    },
+    undefined,
+    { equals: sameEntries },
+  );
   // Clicking the ALSO line reveals the Aliases entries it presents, in Outline and Read alike.
   const [aliasesVisible, setAliasesVisible] = createSignal(false);
+  // Read projects every row. Outline asks only for the perspectives its header counts, and a note without any skips it.
   const register = createMemo(
-    () =>
-      readingRegister(
-        doc,
-        id => definitionsById().get(id),
-        positionQuestions.error ? [] : (positionQuestions()?.questions ?? []),
-        aliasesVisible(),
-      ),
+    () => {
+      const known = (id: string) => definitionsById().get(id);
+      const questions = positionQuestions.error ? [] : (positionQuestions()?.questions ?? []);
+      return reading()
+        ? readingRegister(doc, known, questions, aliasesVisible(), true, fieldEntryMap())
+        : outlineRegister(doc, known, questions, aliasesVisible(), fieldEntryMap());
+    },
     undefined,
-    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+    { equals: sameRegister },
   );
   const templates = createTemplateCache(
     props.workshop.api,
     () => (fields.error ? undefined : fields()),
     props.workshop.lastChange,
   );
-  const glossId = createMemo(() =>
-    doc.root()?.kind === 'page' ? glossEntry(doc, id => fieldRole(definitionsById().get(id)) === 'standfirst') : null,
-  );
+  // The first top-level entry of a standfirst field.
+  const glossId = createMemo(() => {
+    if (doc.root()?.kind !== 'page') return null;
+    for (const [id, field] of fieldEntryMap())
+      if (fieldRole(field) === 'standfirst' && doc.outline.parentOf(id) === props.pageId) return id;
+    return null;
+  });
   const depthFilter = createMemo<DepthFilter | undefined>(() =>
     !reading() && doc.root()?.kind === 'page' && depth() !== 'full'
       ? {
           stop: depth(),
           gloss: glossId(),
           position: id => !!doc.block(id)?.position,
-          gist: id => fieldRole(definitionsById().get(fieldEntryId(doc.block(id)?.text ?? '') ?? '')) === 'standfirst',
+          gist: id => fieldRole(fieldEntryMap().get(id)) === 'standfirst',
         }
       : undefined,
   );
@@ -666,101 +727,108 @@ function Pane(props: OutlinePaneProps) {
   const [sourceColors, setSourceColors] = createSignal<string[]>([]);
   const [sourceGrouped, setSourceGrouped] = createSignal(true);
   const [revealedFields, setRevealedFields] = createSignal<ReadonlySet<string>>(new Set());
-  const sourceVisibleIds = createMemo(() => {
-    const visible = visibleIds(doc, zoom(), folds(), showArchived(), undefined, depthFilter());
-    if (!doc.root()?.source || zoom()) return visible;
-    // Field definitions distinguish source metadata from ordinary outline rows; never guess while loading.
-    if (!fields.error && !fields()) return [];
-    const roots = new Map<string, string>();
-    const colors = sourceColors(),
-      showFields = sourceFieldsVisible();
-    const shown = visible.filter(id => {
-      const parent = doc.outline.parentOf(id),
-        root = parent === props.pageId ? id : (roots.get(parent) ?? id);
-      roots.set(id, root);
-      const block = doc.block(root);
-      const name = sourceFieldName(
-        untrack(() => block?.text ?? ''),
+  const sourceVisibleIds = createMemo(
+    () => {
+      const visible = visibleIds(doc, zoom(), folds(), showArchived(), undefined, depthFilter());
+      if (!doc.root()?.source || zoom()) return visible;
+      // Field definitions distinguish source metadata from ordinary outline rows; never guess while loading.
+      if (!fields.error && !fields()) return [];
+      const roots = new Map<string, string>();
+      const colors = sourceColors(),
+        showFields = sourceFieldsVisible();
+      const shown = visible.filter(id => {
+        const parent = doc.outline.parentOf(id),
+          root = parent === props.pageId ? id : (roots.get(parent) ?? id);
+        roots.set(id, root);
+        const block = doc.block(root);
+        const name = sourceFieldName(
+          untrack(() => block?.text ?? ''),
+          definitionsById(),
+        );
+        if (name && isCatalogueField(name)) return showFields;
+        const citation = block?.citations.find(value => value.source_id === props.pageId);
+        return !citation || !colors.length || colors.includes(citation.color ?? 'none');
+      });
+      // Authored non-catalogue fields keep their normal outline position; only source-owned groups reorder.
+      const ordinary = new Set(
+        shown.filter(
+          id =>
+            doc.outline.parentOf(id) === props.pageId &&
+            untrack(() => {
+              const name = sourceFieldName(doc.block(id)?.text ?? '', definitionsById());
+              return !!name && !isCatalogueField(name);
+            }),
+        ),
+      );
+      if (!ordinary.size) return sourceReadingOrder(doc, shown, definitionsById());
+      const groups = new Map<string, string[]>();
+      for (const id of shown) {
+        const root = roots.get(id)!;
+        const group = groups.get(root);
+        if (group) group.push(id);
+        else groups.set(root, [id]);
+      }
+      const ordered = sourceReadingOrder(
+        doc,
+        shown.filter(id => !ordinary.has(roots.get(id)!)),
         definitionsById(),
       );
-      if (name && isCatalogueField(name)) return showFields;
-      const citation = block?.citations.find(value => value.source_id === props.pageId);
-      return !citation || !colors.length || colors.includes(citation.color ?? 'none');
-    });
-    // Authored non-catalogue fields keep their normal outline position; only source-owned groups reorder.
-    const ordinary = new Set(
-      shown.filter(
-        id =>
-          doc.outline.parentOf(id) === props.pageId &&
-          untrack(() => {
-            const name = sourceFieldName(doc.block(id)?.text ?? '', definitionsById());
-            return !!name && !isCatalogueField(name);
-          }),
-      ),
-    );
-    if (!ordinary.size) return sourceReadingOrder(doc, shown, definitionsById());
-    const groups = new Map<string, string[]>();
-    for (const id of shown) {
-      const root = roots.get(id)!;
-      const group = groups.get(root);
-      if (group) group.push(id);
-      else groups.set(root, [id]);
-    }
-    const ordered = sourceReadingOrder(
-      doc,
-      shown.filter(id => !ordinary.has(roots.get(id)!)),
-      definitionsById(),
-    );
-    const remaining = [...new Set(ordered.map(id => roots.get(id)!))];
-    let index = 0;
-    return [...groups].flatMap(([root, group]) => (ordinary.has(root) ? group : groups.get(remaining[index++]!)!));
-  });
-  const hideCandidates = mapArray(
-    createMemo(() => {
-      const visible = sourceVisibleIds(),
-        known = definitionsById();
-      return untrack(() => visible.filter(id => known.has(fieldEntryId(doc.block(id)?.text ?? '') ?? '')));
-    }),
-    id =>
-      createMemo(
-        (): HiddenFieldEntry => {
-          const definition = definitionsById().get(fieldEntryId(doc.block(id)?.text ?? '') ?? '');
-          let hide = fieldHide(definition);
-          // A required field stays in view while it has no value, whatever its Hide setting.
-          const owner = doc.block(doc.outline.parentOf(id));
-          if (
-            hide !== 'never' &&
-            definition &&
-            owner &&
-            templates.requiredFor(typeKeys(owner.text, owner.manual_types)).has(definition.id)
-          )
-            hide = 'never';
-          doc.archivedVersion();
-          const values = doc.outline.children(id).filter(value => !doc.isArchived(value));
-          if (!zoom() && !aliasesVisible() && aliasesInHeader(doc, id, definition?.name)) hide = 'always';
-          const descendants: string[] = [];
-          const start = doc.outline.indexOf(id);
-          for (let index = start + 1, end = doc.outline.subtreeEnd(start); index < end; index++)
-            descendants.push(doc.outline.idAt(index));
-          return {
-            id,
-            hide,
-            values: values.map(id => ({ id, blank: hide === 'when_empty' ? !doc.block(id)?.text.trim() : false })),
-            descendants,
-          };
-        },
-        undefined,
-        {
-          equals: (a, b) =>
-            a.hide === b.hide &&
-            a.values.length === b.values.length &&
-            a.values.every(
-              (value, index) => value.id === b.values[index]!.id && value.blank === b.values[index]!.blank,
-            ) &&
-            a.descendants.length === b.descendants.length &&
-            a.descendants.every((id, index) => id === b.descendants[index]),
-        },
-      ),
+      const remaining = [...new Set(ordered.map(id => roots.get(id)!))];
+      let index = 0;
+      return [...groups].flatMap(([root, group]) => (ordinary.has(root) ? group : groups.get(remaining[index++]!)!));
+    },
+    undefined,
+    { equals: sameIds },
+  );
+  // The defined field entries among the visible rows, in visible order.
+  const visibleEntries = createMemo(
+    () => {
+      const entries = fieldEntryMap();
+      return entries.size ? sourceVisibleIds().filter(id => entries.has(id)) : noRows;
+    },
+    undefined,
+    { equals: sameIds },
+  );
+  const hideCandidates = mapArray(visibleEntries, id =>
+    createMemo(
+      (): HiddenFieldEntry => {
+        const definition = definitionsById().get(fieldEntryId(doc.block(id)?.text ?? '') ?? '');
+        let hide = fieldHide(definition);
+        // A required field stays in view while it has no value, whatever its Hide setting.
+        const owner = doc.block(doc.outline.parentOf(id));
+        if (
+          hide !== 'never' &&
+          definition &&
+          owner &&
+          templates.requiredFor(typeKeys(owner.text, owner.manual_types)).has(definition.id)
+        )
+          hide = 'never';
+        doc.archivedVersion();
+        const values = doc.outline.children(id).filter(value => !doc.isArchived(value));
+        if (!zoom() && !aliasesVisible() && aliasesInHeader(doc, id, definition?.name)) hide = 'always';
+        const descendants: string[] = [];
+        const start = doc.outline.indexOf(id);
+        for (let index = start + 1, end = doc.outline.subtreeEnd(start); index < end; index++)
+          descendants.push(doc.outline.idAt(index));
+        return {
+          id,
+          hide,
+          values: values.map(id => ({ id, blank: hide === 'when_empty' ? !doc.block(id)?.text.trim() : false })),
+          descendants,
+        };
+      },
+      undefined,
+      {
+        equals: (a, b) =>
+          a.hide === b.hide &&
+          a.values.length === b.values.length &&
+          a.values.every(
+            (value, index) => value.id === b.values[index]!.id && value.blank === b.values[index]!.blank,
+          ) &&
+          a.descendants.length === b.descendants.length &&
+          a.descendants.every((id, index) => id === b.descendants[index]),
+      },
+    ),
   );
   // Aliases moved into the header's ALSO line are shown there, not hidden.
   const inHeader = (entry: HiddenFieldEntry) => {
@@ -810,35 +878,39 @@ function Pane(props: OutlinePaneProps) {
     undefined,
     { equals: (a, b) => a.size === b.size && [...a].every(id => b.has(id)) },
   );
-  const unfoldedIds = createMemo(() => {
-    const hidden = hiddenEntries(),
-      visible = sourceVisibleIds();
-    const omitted = new Set(hidden);
-    for (const id of visible) {
-      if (
-        id !== zoom() &&
-        doc.block(doc.outline.parentOf(id))?.task &&
-        definitionsById().has(fieldEntryId(doc.block(id)?.text ?? '') ?? '')
-      )
-        omitted.add(id);
-    }
-    return visible.filter(id => {
-      if (omitted.has(doc.outline.parentOf(id))) omitted.add(id);
-      return !omitted.has(id);
-    });
-  });
-  const unfoldedSet = createMemo(() => new Set(unfoldedIds()));
+  // Rows left once hidden entries and task fields go, and the entries among them. Only entries can hide or leave a
+  // task's row, so a page without any keeps the visible list itself.
+  const unfolded = createMemo(
+    () => {
+      const hidden = hiddenEntries(),
+        visible = sourceVisibleIds(),
+        entries = visibleEntries();
+      const omitted = new Set(hidden);
+      for (const id of entries) if (id !== zoom() && doc.block(doc.outline.parentOf(id))?.task) omitted.add(id);
+      if (!omitted.size) return { ids: visible, entries };
+      const ids = visible.filter(id => {
+        if (omitted.has(doc.outline.parentOf(id))) omitted.add(id);
+        return !omitted.has(id);
+      });
+      return { ids, entries: entries.filter(id => !omitted.has(id)) };
+    },
+    undefined,
+    { equals: (a, b) => sameIds(a.ids, b.ids) && sameIds(a.entries, b.entries) },
+  );
+  const unfoldedIds = () => unfolded().ids;
+  // Pages with entries ask which rows are shown; the set is built for the list on demand and kept while it stands.
+  let shownRows: readonly string[] | undefined;
+  let shownSet = new Set<string>();
+  const unfoldedSet = () => {
+    const rows = unfoldedIds();
+    if (rows !== shownRows) [shownRows, shownSet] = [rows, new Set(rows)];
+    return shownSet;
+  };
   // Only field entries can fold their values inline. Field entries come from structural edits (shorthand
   // conversion inserts the value), which rebuild this list; reading text untracked keeps typing out of it.
-  const fieldEntries = createMemo(() => {
-    const visible = unfoldedIds();
-    const definitions = definitionsById();
-    return definitions.size
-      ? untrack(() => visible.filter(id => definitions.has(fieldEntryId(doc.block(id)?.text ?? '') ?? '')))
-      : [];
-  });
+  const unfoldedEntries = createMemo(() => unfolded().entries, undefined, { equals: sameIds });
   // Per-entry memos keep ordinary typing from rebuilding the page's visible list.
-  const fieldCandidates = mapArray(fieldEntries, id => ({
+  const fieldCandidates = mapArray(unfoldedEntries, id => ({
     id,
     values: createMemo(() => inlineFieldValues(doc, id, definitionsById()), undefined, {
       equals: (a, b) =>
@@ -847,6 +919,8 @@ function Pane(props: OutlinePaneProps) {
   }));
   const inlineFields = createMemo(
     () => {
+      const candidates = fieldCandidates();
+      if (!candidates.length) return noIds;
       const visible = unfoldedSet();
       const retained = new Set([
         editing(),
@@ -857,7 +931,7 @@ function Pane(props: OutlinePaneProps) {
         textRange()?.head.id,
       ]);
       const result = new Set<string>();
-      for (const candidate of fieldCandidates()) {
+      for (const candidate of candidates) {
         const values = candidate.values();
         // Hidden archived values do not keep the rest from lining up; an entry whose values are all hidden shows as empty.
         if (
@@ -870,13 +944,14 @@ function Pane(props: OutlinePaneProps) {
       return result;
     },
     undefined,
-    { equals: (a, b) => a.size === b.size && [...a].every(id => b.has(id)) },
+    { equals: sameSet },
   );
   // Compact fields share one row at rest; selecting or editing a value restores its full row identity.
   const groupedFieldContinuations = createMemo(
     () => {
-      const inline = inlineFields(),
-        visible = unfoldedSet(),
+      const inline = inlineFields();
+      if (!inline.size) return noIds;
+      const visible = unfoldedSet(),
         known = definitionsById();
       const active = new Set([editing(), selected()]);
       const row = rowRange(),
@@ -932,12 +1007,13 @@ function Pane(props: OutlinePaneProps) {
       return omitted;
     },
     undefined,
-    { equals: (a, b) => a.size === b.size && [...a].every(id => b.has(id)) },
+    { equals: sameSet },
   );
   // Read and Outline omit exactly the same continuation values.
   const readView = createMemo(() => {
-    const view = register(),
-      inline = inlineFields(),
+    const view = register();
+    if (!reading()) return view;
+    const inline = inlineFields(),
       continuations = groupedFieldContinuations();
     return inline.size
       ? {
@@ -951,28 +1027,40 @@ function Pane(props: OutlinePaneProps) {
   const outlinedRows = createMemo(() => {
     const inline = inlineFields(),
       visible = unfoldedIds();
+    // A source page groups its rows outside outline order; every other list is already a subset in outline order.
     return fieldBedRows(
       doc,
       inline.size ? visible.filter(id => !inline.has(id)) : visible,
-      definitionsById(),
+      fieldEntryMap(),
       zoom() ?? props.pageId,
+      !doc.root()?.source || !!zoom(),
     );
   });
-  const ids = createMemo(() => {
-    const continuations = groupedFieldContinuations();
-    if (reading()) {
-      const view = readView();
-      return [
-        ...view.opening,
-        ...(view.sectionId ? [view.sectionId] : []),
-        ...view.slips.flatMap(slip => readingSlipRows(doc, slip, readDisclosures())),
-        ...view.disagreements.flatMap(group => readingDisagreementRows(doc, group, readDisclosures())),
-        ...view.remaining,
-      ].filter(id => !continuations.has(id));
-    }
-    return outlinedRows().filter(id => !continuations.has(id));
+  const ids = createMemo(
+    () => {
+      const continuations = groupedFieldContinuations();
+      if (reading()) {
+        const view = readView();
+        return [
+          ...view.opening,
+          ...(view.sectionId ? [view.sectionId] : []),
+          ...view.slips.flatMap(slip => readingSlipRows(doc, slip, readDisclosures())),
+          ...view.disagreements.flatMap(group => readingDisagreementRows(doc, group, readDisclosures())),
+          ...view.remaining,
+        ].filter(id => !continuations.has(id));
+      }
+      const rows = outlinedRows();
+      return continuations.size ? rows.filter(id => !continuations.has(id)) : rows;
+    },
+    undefined,
+    { equals: sameIds },
+  );
+  const indices = createMemo(() => {
+    const rows = ids(),
+      result = new Map<string, number>();
+    for (let index = 0; index < rows.length; index++) result.set(rows[index]!, index);
+    return result;
   });
-  const indices = createMemo(() => new Map(ids().map((id, index) => [id, index])));
   const baseDepth = createMemo(() => (zoom() ? doc.outline.depth(zoom()!) : 0));
   const positionSource = (id: string) => sharedPositionSource(doc, id, fieldId => definitionsById().get(fieldId)?.name);
   const localPositions = createMemo(() => localPositionCount(doc));
@@ -989,33 +1077,9 @@ function Pane(props: OutlinePaneProps) {
     ([parent]) => props.workshop.api.questions({ parent }),
   );
   // Sources cited or named by positions on this page, in order of first appearance, give the sigla shown in
-  // the margin. A source page's own highlights need no mark.
-  const referenceSources = createCitationSources(props.workshop, () => {
-    const texts: string[] = [];
-    (doc.outline as OutlineIndex).each(0, doc.outline.size(), row => {
-      const text = doc.block(row.id)?.text;
-      if (text) texts.push(text);
-    });
-    return texts;
-  });
-  const citedSources = createMemo(
-    () => {
-      const seen: string[] = [];
-      const add = (id: string | null | undefined) => {
-        if (id && id !== props.pageId && !seen.includes(id)) seen.push(id);
-      };
-      (doc.outline as OutlineIndex).each(0, doc.outline.size(), row => {
-        const block = doc.block(row.id);
-        if (block?.position) add(positionSource(row.id));
-        for (const citation of block?.citations ?? []) add(citation.source_id);
-        for (const token of textTokens(block?.text ?? ''))
-          if (hasCitationDetail(token) && referenceSources()?.has(token.id!)) add(token.id!);
-      });
-      return seen;
-    },
-    undefined,
-    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
-  );
+  // the margin. A source page's own highlights need no mark. The document lists the few rows that cite, so
+  // typing or restructuring elsewhere never walks the page for them.
+  const { referenceSources, citedSources } = createPageCitations(props.workshop, doc, positionSource);
   const siglumRecords = createCitedSources(props.workshop, citedSources);
   const sigla = createMemo(() => citedSigla(siglumRecords()));
   /** Each distinct source on the page once, for the apparatus key. */
@@ -1036,7 +1100,12 @@ function Pane(props: OutlinePaneProps) {
     !zoom() && doc.root()?.kind === 'page' && !doc.root()?.source && doc.root()?.text.toLowerCase() !== 'fields';
   const [noteKinds] = createResource(
     () => (!creatingRoot() && isNote() ? ([props.pageId, props.workshop.changed('pages'), live()] as const) : false),
-    ([id]) => props.workshop.api.noteKinds(id),
+    async ([id, changed, connected]) => {
+      const value = await props.workshop.api.noteKinds(id);
+      warmKinds.set(doc, { changed, live: connected, value });
+      return value;
+    },
+    untrack(() => warmStart(warmKinds.get(doc), props.workshop.changed('pages'), live())),
   );
   createEffect(() => {
     if (isNote()) props.onNoteKinds?.(noteKinds.error ? undefined : noteKinds.latest);
@@ -1659,6 +1728,8 @@ function Pane(props: OutlinePaneProps) {
     definitions,
     templateFor: templates.templateFor,
     requiredFor: templates.requiredFor,
+    anyTemplate: templates.anyTemplate,
+    hasTemplate: templates.hasTemplate,
     activeRange,
     fieldConversion,
     get commandDefinitions() {
@@ -1775,7 +1846,8 @@ function Pane(props: OutlinePaneProps) {
         ...previous,
         ...[field, work].filter(created => !previous.some(existing => existing.id === created.id)),
       ]);
-      const last = register().slips.at(-1)?.id;
+      // A holder's own perspectives are about other subjects, so its Outline builds no register: find them directly.
+      const last = positionRows(doc).at(-1);
       const parentId = last ? doc.outline.parentOf(last) : props.pageId;
       const result = doc.edit(
         {
@@ -1992,9 +2064,11 @@ function Pane(props: OutlinePaneProps) {
       scroll.removeEventListener('paste', paste, true);
       scroll.removeEventListener('beforeinput', beforeInput, true);
     });
+    // The reader taking over the pane also ends a section jump that is still measuring rows into place.
     const releaseCaretHold = () => {
       suppressCaretScroll = false;
       holdOpeningScroll = false;
+      viewportController.cancelJump();
     };
     for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const)
       scroll.addEventListener(type, releaseCaretHold, { capture: true, passive: true });
@@ -2338,7 +2412,7 @@ function Pane(props: OutlinePaneProps) {
       before = previousVisible;
     previousVisible = visible;
     const id = editing() ?? selected();
-    if (!id || visible.includes(id) || composition()) return;
+    if (!id || indices().has(id) || composition()) return;
     queueMicrotask(() => {
       if (disposed || composition() || focusRestoresPending || (editing() ?? selected()) !== id || indices().has(id))
         return;
@@ -2382,9 +2456,8 @@ function Pane(props: OutlinePaneProps) {
         tabIndex={0}
         role="tree"
         aria-label={reading() ? 'Note reading register' : 'Note outline'}
-        aria-owns={ids()
-          .map(id => `outline-${props.pane}-${id}`)
-          .join(' ')}
+        // A virtualized page owns only the rows it has mounted, in outline order; the rest have no element to point at.
+        aria-owns={(reading() ? ids() : [...virtualItems().keys()]).map(id => `outline-${props.pane}-${id}`).join(' ')}
         onFocusIn={event => {
           props.onActivate();
           const target = event.target as Element;
@@ -2447,6 +2520,7 @@ function Pane(props: OutlinePaneProps) {
           setStop={setStop}
           editAt={editAt}
           register={register()}
+          readingSubject={readingSubject()}
           localPositions={localPositions()}
           openRelation={openRelation}
           RowRelations={RowRelations}
@@ -2497,24 +2571,15 @@ function Pane(props: OutlinePaneProps) {
           scrolled={scrolled}
           onJumpSection={id => {
             revealRow(id);
-            if (!reading() && indices().has(id)) virtualizer.scrollToIndex(indices().get(id)!, { align: 'start' });
-            requestAnimationFrame(() => {
-              let row = rowAnchor(id);
-              if (!row && reading()) {
-                const start = doc.outline.indexOf(id),
-                  end = doc.outline.subtreeEnd(start);
-                const child = ids().find(candidate => {
-                  const at = doc.outline.indexOf(candidate);
-                  return at > start && at < end;
-                });
-                if (child) row = rowAnchor(child);
-              }
-              if (row)
-                scroll.scrollTop +=
-                  row.getBoundingClientRect().top -
-                  scroll.getBoundingClientRect().top -
-                  viewportController.navigatorHeight;
-              scrolled();
+            viewportController.jumpTo(() => {
+              if (!reading() || rowAnchor(id)) return id;
+              // The read projection draws no row for a section heading; its first row stands in.
+              const start = doc.outline.indexOf(id),
+                end = doc.outline.subtreeEnd(start);
+              return ids().find(candidate => {
+                const at = doc.outline.indexOf(candidate);
+                return at > start && at < end;
+              });
             });
           }}
           scheduleReport={scheduleReport}

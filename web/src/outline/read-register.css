@@ -431,11 +431,21 @@
     opacity: 1;
     transition: opacity var(--motion-ui) var(--motion-ease);
   }
+  /* The bar is one line high: a long section name ellipsizes inside it, so the control never covers or takes clicks meant for the rows. */
   .section-navigator > .button {
     font: var(--apparatus);
     color: var(--muted);
     padding: 0;
     min-height: var(--page-top-space);
+    max-height: var(--page-top-space);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .section-navigator-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   @media (max-width: 599px) and (pointer: coarse) {
     /* The title in the bar replaces the section line that sat in the page's top space. */

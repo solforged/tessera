@@ -32,7 +32,7 @@ import { HeldReadings } from './HeldReadings';
 import { displayTitle, plainText, readableText } from './names';
 import { pageMergeDisabledReason } from './PageMerge';
 import { AssessmentJournal, QuestionBranches, QuestionParent } from './Questions';
-import { isReadingSubject, readingCounts } from './read-register';
+import { readingCounts } from './read-register';
 import type { ReadingRegister } from './read-register';
 import { TypePill } from './references';
 import type { createOutlineRelated } from './Related';
@@ -297,6 +297,7 @@ export function OutlineHeader(props: {
   setStop(stop: Depth): void;
   editAt(id: string, offset?: number, insert?: boolean): void;
   register: ReadingRegister;
+  readingSubject: boolean;
   localPositions: number;
   openRelation(id: string, kind: 'holder' | 'subject' | 'integrate' | 'reading', anchor?: HTMLElement | null): void;
   RowRelations: (props: { id: string; heading?: boolean }) => JSX.Element;
@@ -357,6 +358,7 @@ export function OutlineHeader(props: {
         >
           <Button
             aria-haspopup="menu"
+            title={props.sectionName || 'Opening'}
             onClick={event => {
               const sections = Array.from({ length: props.doc.outline.size() }, (_, at) =>
                 props.doc.outline.idAt(at),
@@ -388,7 +390,7 @@ export function OutlineHeader(props: {
               });
             }}
           >
-            {props.sectionName || 'Opening'}
+            <span class="section-navigator-label">{props.sectionName || 'Opening'}</span>
           </Button>
         </div>
       </Show>
@@ -648,7 +650,7 @@ export function OutlineHeader(props: {
             </Show>
           </NoteLine>
         </Show>
-        <Show when={isReadingSubject(props.doc) && !props.reading && !props.zoom}>
+        <Show when={props.readingSubject && !props.reading && !props.zoom}>
           <div class="reading-register-actions">
             <span class="reading-counts">{readingCounts(props.register.slips)}</span>
             <Show when={props.localPositions > 1}>

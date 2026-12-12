@@ -1,5 +1,5 @@
 import { listOpensBeside } from '../core/beside';
-import { matchesWideTouch } from '../ui/viewport';
+import { isPhone, matchesWideTouch } from '../ui/viewport';
 import { For, Show, createEffect, createMemo, onCleanup } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { FieldDefinition, QueryRow, TaskState, TaskStatus } from '../api/types';
@@ -41,13 +41,15 @@ export interface TableGridProps {
   onMove?(from: string, to: string): void;
   onClickCell?(row: QueryRow, field: FieldDefinition, anchor: HTMLElement): void;
   onEdit?(row: QueryRow, field: FieldDefinition, anchor: HTMLElement): void;
-  title(row: QueryRow, phone?: boolean): JSX.Element;
+  title(row: QueryRow): JSX.Element;
   cell(row: QueryRow, field: string): JSX.Element;
   cardFields(row: QueryRow): FieldDefinition[];
   cardCell(row: QueryRow, field: FieldDefinition): JSX.Element;
   refs?: boolean;
   refsHeading?: string;
   reference?(row: QueryRow, phone: boolean): JSX.Element;
+  /** Draws each row as a card instead of a grid row. Only that layout is built; without it the phone breakpoint decides. */
+  cards?: boolean;
   /** A phone draws each row as a leaf: the name, then a property row for each field the row has, then its references. */
   phone?: boolean;
   /** A long press on a phone card; the pane opens the row's menu on it. */
@@ -79,9 +81,8 @@ function rowTask(row: QueryRow, field: TableGridProps['field']): TaskState | nul
   return task;
 }
 
-/** One grid and phone-card projection for managed tables and embedded query results. */
+/** One grid or phone-card projection for managed tables and embedded query results; the other is never built. */
 export function TableGrid(props: TableGridProps) {
-  let dragged: string | undefined;
   const reconcileRows = createGridRows();
   const rows = createMemo(() => reconcileRows(props.rows));
   const fieldName = (id: string) => {
@@ -108,24 +109,9 @@ export function TableGrid(props: TableGridProps) {
       previous.row.block.page.id !== entry.row.block.page.id
     );
   };
-  let cards!: HTMLDivElement;
-  createEffect(() => {
-    const press = props.onRowPress;
-    if (!press) return;
-    onCleanup(
-      longPress(
-        cards,
-        ({ x, y }) => {
-          const card = document.elementFromPoint(x, y)?.closest<HTMLElement>('.table-card');
-          const row = card && rows().find(entry => entry.row.block.block.id === card.dataset.blockId)?.row;
-          if (card && row) press(row, card);
-        },
-        { ignore: 'input, textarea' },
-      ),
-    );
-  });
-  return (
-    <>
+  const gridLayout = () => {
+    let dragged: string | undefined;
+    return (
       <table ref={props.gridRef} class="type-table table-grid" role="grid">
         <colgroup>
           <col style={{ width: 'var(--table-title-width)' }} />
@@ -311,6 +297,26 @@ export function TableGrid(props: TableGridProps) {
           </For>
         </tbody>
       </table>
+    );
+  };
+  const cardsLayout = () => {
+    let cards!: HTMLDivElement;
+    createEffect(() => {
+      const press = props.onRowPress;
+      if (!press) return;
+      onCleanup(
+        longPress(
+          cards,
+          ({ x, y }) => {
+            const card = document.elementFromPoint(x, y)?.closest<HTMLElement>('.table-card');
+            const row = card && rows().find(entry => entry.row.block.block.id === card.dataset.blockId)?.row;
+            if (card && row) press(row, card);
+          },
+          { ignore: 'input, textarea' },
+        ),
+      );
+    });
+    return (
       <div ref={cards} class="table-cards" role="list" aria-label="Members">
         <For each={rows()}>
           {(entry, index) => {
@@ -414,7 +420,7 @@ export function TableGrid(props: TableGridProps) {
                       </Button>
                     }
                   >
-                    {props.title(row, true)}
+                    {props.title(row)}
                   </Show>
                   <Show when={row.block.block.kind === 'block' && pageNamed(index())}>
                     <div class="table-page-title">in {displayTitle(row.block.page.text, lookup)}</div>
@@ -463,6 +469,11 @@ export function TableGrid(props: TableGridProps) {
           }}
         </For>
       </div>
-    </>
+    );
+  };
+  return (
+    <Show when={props.cards ?? isPhone()} fallback={gridLayout()}>
+      {cardsLayout()}
+    </Show>
   );
 }

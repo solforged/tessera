@@ -1,15 +1,9 @@
 import { createEffect, createMemo, createResource, createRoot, createSignal, on, untrack } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import type { WorkshopClient } from '../document/contract';
+import type { PageDocument, WorkshopClient } from '../document/contract';
 import type { BlockCapabilities, ChangeEvent, SourceRecord } from '../api/types';
 import { ApiError } from '../api/client';
-import { isStableReference, textTokens } from '../document/text-tokens';
-import type { Token } from '../document/text-tokens';
-
-/** A citation reference carries authored wording or a locator, not just a title. */
-export function hasCitationDetail(token: Token): boolean {
-  return isStableReference(token) && !!(token.alias || token.locator);
-}
+import { hasCitationDetail, isStableReference, textTokens } from '../document/text-tokens';
 
 interface Read {
   request: Promise<BlockCapabilities | null>;
@@ -149,25 +143,10 @@ export function createCitedSources(
   return () => (key() && !records.error ? (records() ?? []) : []);
 }
 
-/** Shared capability reads keep static text, the editor and gutter in agreement. */
-export function createCitationSources(
-  workshop: WorkshopClient,
-  texts: () => readonly string[],
-  includeBare: () => boolean = () => false,
-) {
+/** The sources these references name, by ID; shared reads keep static text, the editor and gutter in agreement. */
+function createReferenceSources(workshop: WorkshopClient, ids: Accessor<readonly string[]>) {
   const [records] = createResource(
-    () => {
-      const ids = [
-        ...new Set(
-          texts().flatMap(text =>
-            textTokens(text)
-              .filter(token => (includeBare() ? isStableReference(token) : hasCitationDetail(token)))
-              .map(token => token.id!),
-          ),
-        ),
-      ];
-      return [ids, sourceReadsVersion(workshop)] as const;
-    },
+    () => [ids(), sourceReadsVersion(workshop)] as const,
     async ([ids]) =>
       new Map(
         (
@@ -182,4 +161,62 @@ export function createCitationSources(
       ),
   );
   return () => (records.error ? undefined : records());
+}
+
+/** The sources the references in these texts name; a keystroke that leaves the references alone reads nothing again. */
+export function createCitationSources(
+  workshop: WorkshopClient,
+  texts: () => readonly string[],
+  includeBare: () => boolean = () => false,
+) {
+  const ids = createMemo(
+    () => [
+      ...new Set(
+        texts().flatMap(text =>
+          textTokens(text)
+            .filter(token => (includeBare() ? isStableReference(token) : hasCitationDetail(token)))
+            .map(token => token.id!),
+        ),
+      ),
+    ],
+    undefined,
+    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
+  );
+  return createReferenceSources(workshop, ids);
+}
+
+/**
+ * The sources a page's rows name, from the rows its document lists as citing, in order of first appearance: a
+ * perspective's source, then its citations' sources, then references that carry wording or a locator and resolve
+ * to a source. Only those rows are read, so typing elsewhere on the page costs nothing here.
+ */
+export function createPageCitations(
+  workshop: WorkshopClient,
+  doc: PageDocument,
+  positionSource: (id: string) => string | null,
+) {
+  // What a reference names does not depend on where it stands, so a move never reads them again.
+  const referenceIds = createMemo(
+    () => [...new Set(doc.citingRows().flatMap(row => row.references))].sort(),
+    undefined,
+    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
+  );
+  const referenceSources = createReferenceSources(workshop, referenceIds);
+  const citedSources = createMemo(
+    () => {
+      const seen = new Set<string>();
+      const add = (id: string | null | undefined) => {
+        if (id && id !== doc.pageId) seen.add(id);
+      };
+      for (const row of doc.citingRows()) {
+        if (row.subject !== null) add(positionSource(row.id));
+        for (const id of row.cited) add(id);
+        for (const id of row.references) if (referenceSources()?.has(id)) add(id);
+      }
+      return [...seen];
+    },
+    undefined,
+    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
+  );
+  return { referenceSources, citedSources };
 }

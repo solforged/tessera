@@ -5,7 +5,7 @@ import type { PositionRow } from '../api/types';
 import { ShapeGlyph } from '../compare/ShapeGlyph';
 import type { WorkshopClient, PageDocument } from '../document/contract';
 import type { OpenTarget, PaneId } from '../core/contract';
-import { isStableReference, textTokens } from '../document/text-tokens';
+import { hasCitationDetail, isStableReference, textTokens } from '../document/text-tokens';
 import { displayTitle } from './names';
 import { citedSigla } from '../library/sigla';
 import { createCitedSources } from './source-reads';
@@ -22,7 +22,7 @@ import { fieldRole } from '../fields/roles';
 import { positionFields, positionRelations, positionSource, readingPassages } from './perspectives';
 import { OutgoingRelations } from './RelationLines';
 import './reference-preview.css';
-import { hasCitationDetail, referenceSource, sourceReadsVersion } from './source-reads';
+import { referenceSource, sourceReadsVersion } from './source-reads';
 
 /** Resting on a reference this long opens its card; moving to another reference while one is open takes a third of it. */
 const OPEN_DELAY = 350;

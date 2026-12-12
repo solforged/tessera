@@ -463,34 +463,119 @@ impl Workshop {
             .iter()
             .map(|completion| completion.block.id.as_str())
             .collect();
-        // Rank narrow rowid-to-ID records before fetching authored text.
-        // FTS and search_blocks contain only live rows, maintained atomically.
-        let additional = self
+        // Rank every match by score alone, reading only (score, rowid) and never the wide text
+        // rows; IDs and visibility are read for just the best tied groups, until enough qualify.
+        let mut ranked = self
+            .conn
+            .prepare_cached(
+                "SELECT rowid, bm25(blocks_fts) FROM blocks_fts WHERE blocks_fts MATCH ?1",
+            )?
+            .query_map([matched.as_str()], |row| {
+                Ok((row.get::<_, f64>(1)?, row.get::<_, i64>(0)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let need = limit - result.len();
+        let mut found: Vec<String> = Vec::new();
+        let mut start = 0;
+        while start < ranked.len() && found.len() < need {
+            let size = ranked[start..]
+                .iter()
+                .take_while(|pair| pair.0 == ranked[start].0)
+                .count();
+            self.tied_ids(&ranked[start..start + size], need - found.len(), |id| {
+                if !seen.contains(id.as_str()) && self.completion_visible(&id)? {
+                    found.push(id);
+                }
+                Ok(found.len() == need)
+            })?;
+            start += size;
+        }
+        let mut fetch = self.conn.prepare_cached(concat!(
+            "SELECT ",
+            block_columns!("b"),
+            " FROM blocks b WHERE b.id = ?1"
+        ))?;
+        for id in found {
+            if let Some(block) = fetch.query_row([id], |row| block_at(row, 0)).optional()? {
+                result.push(Completion { block, alias: None });
+            }
+        }
+        Ok(result)
+    }
+
+    /// Offer a score tie's block IDs to `admit`, ascending, until it returns true. A tie wider than the
+    /// `wanted` results still needed walks the narrow block ID index in order, not every wide row, giving
+    /// up once the walk has read more entries than the tie has members.
+    fn tied_ids(
+        &self,
+        tied: &[(f64, i64)],
+        wanted: usize,
+        mut admit: impl FnMut(String) -> Result<bool>,
+    ) -> Result<()> {
+        let mut rowids: Vec<i64> = tied.iter().map(|pair| pair.1).collect();
+        rowids.sort_unstable();
+        let mut last = String::new();
+        if rowids.len() > wanted {
+            let mut index = self
+                .conn
+                .prepare_cached("SELECT block_id, rowid FROM search_blocks ORDER BY block_id")?;
+            let mut scan = index.query([])?;
+            for _ in 0..rowids.len() {
+                let Some(row) = scan.next()? else {
+                    return Ok(());
+                };
+                last = row.get(0)?;
+                if rowids.binary_search(&row.get::<_, i64>(1)?).is_ok() && admit(last.clone())? {
+                    return Ok(());
+                }
+            }
+        }
+        // Members at or before `last` were already offered by the walk.
+        let mut lookup = self
+            .conn
+            .prepare_cached("SELECT block_id FROM search_blocks WHERE rowid = ?1")?;
+        let mut ids = Vec::new();
+        for rowid in rowids {
+            ids.extend(
+                lookup
+                    .query_row([rowid], |row| row.get::<_, String>(0))
+                    .optional()?,
+            );
+        }
+        ids.sort_unstable();
+        for id in ids.into_iter().filter(|id| *id > last) {
+            if admit(id)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Neither an alias value (aliases are discovered through their page) nor hidden. Hidden is probed
+    /// upward from the candidate, archived or below an archived live block, because materializing every
+    /// hidden block costs far more than the few candidates asked about.
+    fn completion_visible(&self, id: &str) -> Result<bool> {
+        let alias = self
             .conn
             .prepare_cached(concat!(
-                hidden_blocks!(),
-                ", hits AS MATERIALIZED (
-                 SELECT s.block_id AS id, bm25(blocks_fts) AS score FROM blocks_fts
-                 JOIN search_blocks s ON s.rowid = blocks_fts.rowid
-                 WHERE blocks_fts MATCH ?1 AND blocks_fts.rowid NOT IN (SELECT rowid FROM hidden)
-                   AND s.block_id NOT IN (",
+                "SELECT 1 FROM (",
                 alias_values!(),
-                ")
-                 ORDER BY score, s.block_id LIMIT ?2
-             ) SELECT ",
-                block_columns!("b"),
-                " FROM hits h JOIN blocks b ON b.id = h.id ORDER BY h.score, b.id"
+                ") WHERE value_id = ?1"
             ))?
-            .query_map(params![matched, sql_limit(limit)], |row| block_at(row, 0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let additional: Vec<_> = additional
-            .into_iter()
-            .filter(|block| !seen.contains(block.id.as_str()))
-            .take(limit - result.len())
-            .map(|block| Completion { block, alias: None })
-            .collect();
-        result.extend(additional);
-        Ok(result)
+            .exists([id])?;
+        Ok(!alias
+            && !self
+                .conn
+                .prepare_cached(
+                    "WITH RECURSIVE climb(id, parent_id, archived) AS (
+                         SELECT id, parent_id, archived FROM blocks WHERE id = ?1 AND deletion_id IS NULL
+                         UNION
+                         SELECT p.id, p.parent_id, p.archived FROM climb c JOIN blocks p ON p.id = c.parent_id
+                         WHERE c.archived = 0 AND p.deletion_id IS NULL
+                     ) SELECT EXISTS (SELECT 1 FROM climb WHERE archived = 1)",
+                )?
+                .query_row([id], |row| row.get::<_, bool>(0))?)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<BlockInPage>> {

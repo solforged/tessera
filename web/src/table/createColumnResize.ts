@@ -46,6 +46,10 @@ export function createColumnResize(options: ColumnResizeOptions) {
     visibleColumns().includes(options.sourceField()!.id) &&
     !hiddenFields().includes(refsColumn);
 
+  /** Title alone takes the content measure rather than its compact width; columns not yet read are not yet absent. */
+  const titleOnly = () =>
+    visibleColumns().length === 0 && !!(options.query().columns || options.initialColumns() || options.result());
+
   const recipeColumns = () =>
     options.query().columns?.map(column => ({ ...column })) ?? [
       { key: '@title', width: titleWidth() },
@@ -142,6 +146,7 @@ export function createColumnResize(options: ColumnResizeOptions) {
     setHiddenFields,
     titleWidth,
     setTitleWidth,
+    titleOnly,
     visibleColumns,
     showRefs,
     recipeColumns,

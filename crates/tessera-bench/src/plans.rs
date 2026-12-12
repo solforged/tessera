@@ -15,6 +15,18 @@ const HIDDEN: &str = "WITH RECURSIVE hidden(rowid, id) AS MATERIALIZED (
     SELECT b.rowid, b.id FROM blocks b JOIN hidden h ON b.parent_id = h.id
     WHERE b.deletion_id IS NULL
 )";
+// Aliases are found through their page, never as value-block hits.
+const ALIAS_VALUES: &str = "SELECT v.value_id FROM field_values v
+    JOIN blocks d ON d.id = v.field_id JOIN blocks p ON p.id = d.parent_id
+    WHERE lower(d.text) = 'aliases' AND d.deletion_id IS NULL AND d.archived = 0
+      AND p.kind = 'page' AND p.title_key = 'fields' AND p.deletion_id IS NULL";
+// Completion probes the hidden set upward from each candidate instead of materializing it.
+const CLIMB: &str = "WITH RECURSIVE climb(id, parent_id, archived) AS (
+    SELECT id, parent_id, archived FROM blocks WHERE id = ?1 AND deletion_id IS NULL
+    UNION
+    SELECT p.id, p.parent_id, p.archived FROM climb c JOIN blocks p ON p.id = c.parent_id
+    WHERE c.archived = 0 AND p.deletion_id IS NULL
+) SELECT EXISTS (SELECT 1 FROM climb WHERE archived = 1)";
 
 pub fn save(dir: &Path, results: &Path, size: usize, corpus: &Corpus, stamp: u128) -> Result<()> {
     let connection = Connection::open_with_flags(
@@ -64,11 +76,9 @@ pub fn save(dir: &Path, results: &Path, size: usize, corpus: &Corpus, stamp: u12
         capture(
             &connection,
             &mut plans,
-            &format!("completion_fts:{query}"),
-            format!(
-                "{candidates} SELECT {COLUMNS} FROM hits h JOIN blocks b ON b.id = h.id ORDER BY h.score, b.id"
-            ),
-            vec![json!(matched), json!(30)],
+            &format!("completion_rank:{query}"),
+            "SELECT rowid, bm25(blocks_fts) FROM blocks_fts WHERE blocks_fts MATCH ?1".into(),
+            vec![json!(matched)],
         )?;
         capture(
             &connection,
@@ -98,6 +108,34 @@ pub fn save(dir: &Path, results: &Path, size: usize, corpus: &Corpus, stamp: u12
         .unwrap()
         .id
         .clone();
+    capture(
+        &connection,
+        &mut plans,
+        "completion_ids",
+        "SELECT block_id, rowid FROM search_blocks ORDER BY block_id".into(),
+        vec![],
+    )?;
+    capture(
+        &connection,
+        &mut plans,
+        "completion_id",
+        "SELECT block_id FROM search_blocks WHERE rowid = ?1".into(),
+        vec![json!(1)],
+    )?;
+    capture(
+        &connection,
+        &mut plans,
+        "completion_alias",
+        format!("SELECT 1 FROM ({ALIAS_VALUES}) WHERE value_id = ?1"),
+        vec![json!(&type_id)],
+    )?;
+    capture(
+        &connection,
+        &mut plans,
+        "completion_hidden",
+        CLIMB.into(),
+        vec![json!(&type_id)],
+    )?;
     capture(
         &connection,
         &mut plans,

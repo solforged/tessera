@@ -875,6 +875,63 @@ fn ranked_query_limits_break_score_ties_by_id_not_insertion_order() {
 }
 
 #[test]
+fn completion_breaks_a_wide_score_tie_by_id_past_hidden_matches() {
+    let (_dir, mut nb) = fixture();
+    let mut operations = vec![page(1, "Work")];
+    // Highest ID first, so rowid order is the reverse of ID order.
+    operations.extend((100..400).rev().map(|value| {
+        insert(
+            value,
+            1,
+            (value < 399).then_some(value + 1),
+            "cobalt equal ranking",
+        )
+    }));
+    apply(&mut nb, operations);
+    let archived: Vec<Operation> = (100..102)
+        .map(|value| Operation::SetArchived {
+            id: id(value),
+            base_revision: 1,
+            archived: true,
+        })
+        .collect();
+    apply(&mut nb, archived);
+    assert_eq!(
+        nb.complete("cobalt", 5)
+            .unwrap()
+            .into_iter()
+            .map(|completion| completion.block.id)
+            .collect::<Vec<_>>(),
+        (102..107).map(id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn completion_moves_past_a_tie_of_hidden_matches_to_lower_ranked_visible_ones() {
+    let (_dir, mut nb) = fixture();
+    let mut operations = vec![page(1, "Work")];
+    operations.extend((100..170).map(|value| insert(value, 1, None, "cobalt")));
+    operations.extend((200..203).map(|value| insert(value, 1, None, "cobalt ranks lower")));
+    apply(&mut nb, operations);
+    let archived: Vec<Operation> = (100..170)
+        .map(|value| Operation::SetArchived {
+            id: id(value),
+            base_revision: 1,
+            archived: true,
+        })
+        .collect();
+    apply(&mut nb, archived);
+    assert_eq!(
+        nb.complete("cobalt", 2)
+            .unwrap()
+            .into_iter()
+            .map(|completion| completion.block.id)
+            .collect::<Vec<_>>(),
+        vec![id(200), id(201)]
+    );
+}
+
+#[test]
 fn written_journals_require_visible_nonempty_descendant_text() {
     let (_dir, mut nb) = fixture();
     apply(

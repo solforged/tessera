@@ -318,6 +318,14 @@ back.
 
 ### Fixed
 
+- Made typing and indenting faster in long notes, including when zoomed in.
+  Find shows the match with nearby rows instead of drawing the whole note.
+- Fixed section jumps that landed several screens above the heading. Long
+  section names now stay on one line and leave the text below them clickable.
+- Tasks now loads as soon as you switch tabs. Changing a table's source no
+  longer shows rows from the previous source under the new headings.
+- Gave a table with only a Title column the full reading width. Large tables
+  and the time zone picker have less to draw when they open.
 - Kept the same rows selected after indenting or outdenting. Delete acts on
   those rows, not their new parent or the rows in between. In the library,
   removing a book from a collection also removes it from the selection.

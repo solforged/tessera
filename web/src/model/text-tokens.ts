@@ -16,6 +16,11 @@ export function isStableReference(token: Token): boolean {
   return token.kind === 'reference' && token.targetKind !== 'view' && /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(token.id ?? '');
 }
 
+/** A citation reference carries authored wording or a locator, not just a title. */
+export function hasCitationDetail(token: Token): boolean {
+  return isStableReference(token) && !!(token.alias || token.locator);
+}
+
 export function isViewReference(token: Token): boolean {
   return token.kind === 'reference' && token.targetKind === 'view';
 }

@@ -847,11 +847,11 @@ Choose a tag for “{q}” for Create as.
 | Pages      | The exact identity name (title tags removed, then NFC-normalized and Unicode-casefolded) comes first, including a locally created page not yet in server search, and suppresses creation rows |
 
 At wide widths the finder has equal index and preview halves. It shows page
-titles with their first lines, block matches in their full surrounding outline,
-or a passage between its neighbors. In a block preview, ancestors are dimmed and
-the target is highlighted and scrolled into view. Passage previews mark
-highlight ranges and every search term. Block previews scroll their outline
-independently of the page title and opening keys.
+titles with their first lines, block matches with nearby rows, or a passage
+between its neighbors. A block preview dims the nearest ancestors and marks
+gaps in the outline. It highlights the match and scrolls it into view. Passage
+previews mark highlight ranges and every search term. Block previews scroll
+their outline independently of the page title and opening keys.
 
 On the touch cover Find and Commands fill the keyboard-resized visual viewport
 on an opaque canvas backdrop, so the page's glass controls cannot show through.

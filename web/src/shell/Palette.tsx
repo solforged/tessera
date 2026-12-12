@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { highlightMatches, sourceFacts } from '../library/query';
 import type {
@@ -9,14 +9,13 @@ import type {
   HighlightRow,
   LibraryRow,
   NoteKind,
-  PageView,
   PassageHit,
   PassagePage,
   SourceView,
 } from '../api/types';
 import type { WorkshopClient } from '../document/contract';
 import { BlockText } from '../outline/BlockText';
-import { BlockTree, type TreeRow } from '../outline/BlockTree';
+import { BlockTree } from '../outline/BlockTree';
 import { cachedExactPage } from '../outline/completion';
 import { createPageIcon, valueLabel } from '../outline/source';
 import { Icon } from '../ui/Icon';
@@ -29,7 +28,18 @@ import './find.css';
 import { createVisualViewport } from '../ui/visual-viewport';
 import type { Command, CommandRegistry, OpenTarget, PaneId } from '../core/contract';
 import { besideKey, opensBeside } from '../core/beside';
-import { findMatchSegments, paletteRows, type SearchEntry, type SearchHit } from './palette-rows';
+import {
+  createSharedReads,
+  findMatchSegments,
+  OPENING_ROWS,
+  openingPage,
+  paletteRows,
+  previewKey,
+  previewRows,
+  type PreviewPage,
+  type SearchEntry,
+  type SearchHit,
+} from './palette-rows';
 import { citationRange, passageSegments } from '../reader/passages';
 import { contentsTitle } from '../reader/openings';
 import { titleKey } from '../document/title-key';
@@ -282,12 +292,23 @@ export function Palette(props: {
     },
   );
   const scope = () => scopes().at(-1);
+  // The preview, Tab and the drilled list share each read of a note until the workshop's next change.
+  const reads = createSharedReads<PreviewPage>(() => untrack(() => props.workshop.changeSequence()));
+  const readPage = (id: string, signal?: AbortSignal) =>
+    reads(`page:${id}`, inner => props.workshop.api.page(id, inner), signal);
+  // A note's own preview shows only the rows it opens with, so its whole body is not read for it.
+  const readOpening = (id: string, signal?: AbortSignal) =>
+    reads(
+      `opening:${id}`,
+      async inner => openingPage(await props.workshop.api.subtree(id, OPENING_ROWS, inner)),
+      signal,
+    );
   const [scopedPage] = createResource(
     () => {
       const id = scope()?.matching ? undefined : scope()?.page.id;
       return live() && id && props.workshop.lookup(id)()?.revision !== 0 ? id : undefined;
     },
-    id => props.workshop.api.page(id),
+    id => readPage(id),
   );
   const commands = createMemo(() => {
     if (mode() !== 'commands') return [];
@@ -392,7 +413,7 @@ export function Palette(props: {
   });
   const drill = async (hit: BlockInPage): Promise<boolean> => {
     if (props.workshop.lookup(hit.page.id)()?.revision === 0) return false;
-    const page = await props.workshop.api.page(hit.page.id);
+    const page = await readPage(hit.page.id);
     if (!page.rows.some(row => row.block.parent_id === hit.block.id)) return false;
     setScopes(previous => [...previous, hit]);
     return true;
@@ -619,6 +640,8 @@ export function Palette(props: {
               entry={selectedEntry()}
               query={text()}
               workshop={props.workshop}
+              readPage={readPage}
+              readOpening={readOpening}
               fields={fields.error ? [] : (fields()?.fields ?? [])}
               book={
                 selectedEntry()?.kind === 'hit'
@@ -903,12 +926,16 @@ function FindPreview(props: {
   workshop: WorkshopClient;
   fields: readonly FieldDefinition[];
   book?: LibraryRow;
+  /** A block previews among the rows around it, so its note is read whole. */
+  readPage(id: string, signal: AbortSignal): Promise<PreviewPage>;
+  /** A note's own preview shows only the rows it opens with. */
+  readOpening(id: string, signal: AbortSignal): Promise<PreviewPage>;
 }) {
   const [content, setContent] = createSignal<{
     title: string;
     location?: string;
     cover?: { snapshotId: string; href: string };
-    page?: PageView;
+    page?: PreviewPage;
     targetId?: string;
     passages?: PassagePage;
     citation?: Citation;
@@ -916,10 +943,25 @@ function FindPreview(props: {
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal('');
   let body: HTMLDivElement | undefined;
-  const previewBlocks = createMemo(() => new Map(content()?.page?.rows.map(row => [row.block.id, row.block]) ?? []));
+  // A note holds thousands of rows; a block preview mounts the hit among a few dozen neighbors.
+  const surround = createMemo(() => {
+    const value = content();
+    return value?.page && value.targetId ? previewRows(value.page.rows, value.targetId) : undefined;
+  });
+  // A note's cover is its book's, which the library may name after the preview has loaded.
+  const coverImage = () => {
+    const value = content();
+    const book = props.book;
+    return (
+      value?.cover ??
+      (value?.page && book?.cover && book.page.id === value.page.root.id
+        ? { snapshotId: book.source.current_snapshot_id ?? '', href: book.cover }
+        : undefined)
+    );
+  };
   const previewLines = createMemo(() => {
     const page = content()?.page;
-    if (!page || content()?.targetId) return [];
+    if (!page || surround()) return [];
     const definitions = new Map(props.fields.map(field => [field.id, field]));
     const lines: ({ kind: 'field'; name: string; values: string[] } | { kind: 'prose'; text: string })[] = [];
     for (let index = 0; index < page.rows.length && lines.length < 8; index++) {
@@ -942,23 +984,8 @@ function FindPreview(props: {
     }
     return lines;
   });
-  const outlineRows = createMemo<TreeRow[]>(() => {
-    const value = content();
-    if (!value?.page || !value.targetId) return [];
-    const ancestors = new Set<string>();
-    let parent = previewBlocks().get(value.targetId)?.parent_id;
-    while (parent && parent !== value.page.root.id && !ancestors.has(parent)) {
-      ancestors.add(parent);
-      parent = previewBlocks().get(parent)?.parent_id;
-    }
-    return value.page.rows.map(row => ({
-      id: row.block.id,
-      depth: row.depth,
-      role: row.block.id === value.targetId ? 'focus' : ancestors.has(row.block.id) ? 'context' : 'body',
-    }));
-  });
   createEffect(() => {
-    if (!content()?.targetId) return;
+    if (!surround()) return;
     const frame = requestAnimationFrame(() => {
       const target = body?.querySelector<HTMLElement>('.block-tree-row.focus');
       if (!body || !target) return;
@@ -968,8 +995,21 @@ function FindPreview(props: {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
-  createEffect(() => {
+  // The preview follows the selected result, not its entry object: a list rebuilt around the same result keeps its
+  // preview and does not read the note again.
+  const subject = createMemo(() => previewKey(props.entry));
+  const unacknowledged = createMemo(() => {
     const entry = props.entry;
+    const id = entry?.kind === 'hit' ? entry.hit.page.id : entry?.kind === 'more' ? entry.page.id : undefined;
+    return id !== undefined && props.workshop.lookup(id)()?.revision === 0;
+  });
+  createEffect(() => {
+    // Rerun for another result, a page's acknowledgement or a change to the workshop, which refreshes the preview in
+    // place; never for a new entry object of the same result.
+    subject();
+    props.workshop.changeSequence();
+    const waiting = unacknowledged();
+    const entry = untrack(() => props.entry);
     setError('');
     setLoading(false);
     // The last preview stays up while the next loads; only an entry with nothing to preview clears it.
@@ -977,32 +1017,20 @@ function FindPreview(props: {
       setContent(undefined);
       return;
     }
-    if (entry.kind === 'hit' || entry.kind === 'more') {
-      const id = entry.kind === 'hit' ? entry.hit.page.id : entry.page.id;
-      // Optimistic roots can enter the results while the create picker closes.
-      // Track their acknowledgement before asking the service for a preview.
-      if (props.workshop.lookup(id)()?.revision === 0) {
-        setLoading(true);
-        return;
-      }
+    // Optimistic roots can enter the results while the create picker closes.
+    // Track their acknowledgement before asking the service for a preview.
+    if (waiting) {
+      setLoading(true);
+      return;
     }
     const controller = new AbortController();
     setLoading(true);
     const load = async () => {
       if (entry.kind === 'hit' || entry.kind === 'more') {
-        const page = await props.workshop.api.page(
-          entry.kind === 'hit' ? entry.hit.page.id : entry.page.id,
-          controller.signal,
-        );
-        const targetId = entry.kind === 'hit' && entry.hit.block.id !== page.root.id ? entry.hit.block.id : undefined;
-        return {
-          title: displayTitle(page.root.text, id => props.workshop.lookup(id)),
-          cover: props.book?.cover
-            ? { snapshotId: props.book.source.current_snapshot_id ?? '', href: props.book.cover }
-            : undefined,
-          page,
-          targetId,
-        };
+        const pageId = entry.kind === 'hit' ? entry.hit.page.id : entry.page.id;
+        const blockId = entry.kind === 'hit' && entry.hit.block.id !== pageId ? entry.hit.block.id : undefined;
+        const page = await (blockId ? props.readPage : props.readOpening)(pageId, controller.signal);
+        return { title: page.root.text, page, targetId: blockId };
       }
       const sourceId = entry.kind === 'passage' ? entry.hit.source_id : entry.row.citation.source_id;
       const snapshotId = entry.kind === 'passage' ? entry.hit.snapshot_id : entry.row.citation.snapshot_id;
@@ -1022,7 +1050,7 @@ function FindPreview(props: {
       ]);
       const chapter = source.toc.filter(entry => entry.ordinal !== null && entry.ordinal <= ordinal).at(-1)?.title;
       return {
-        title: displayTitle(source.page.text, id => props.workshop.lookup(id)),
+        title: source.page.text,
         location: [source.source.siglum, chapter ? contentsTitle(chapter) : null, `¶${ordinal + 1}`]
           .filter(Boolean)
           .join(' · '),
@@ -1053,7 +1081,7 @@ function FindPreview(props: {
   return (
     <aside
       class="find-preview"
-      classList={{ 'find-preview-block': !!content()?.targetId }}
+      classList={{ 'find-preview-block': !!surround() }}
       aria-label="Selected result preview"
       aria-busy={loading()}
     >
@@ -1070,27 +1098,29 @@ function FindPreview(props: {
           <>
             <header class="find-preview-header">
               {/* Covers are paths inside a book, served through its snapshot. */}
-              <Show when={value().cover}>
+              <Show when={coverImage()}>
                 {cover => (
                   <ResourceImage api={props.workshop.api} snapshotId={cover().snapshotId} href={cover().href} alt="" />
                 )}
               </Show>
               <div>
-                <h2>{value().title}</h2>
+                <h2>{displayTitle(value().title, id => props.workshop.lookup(id))}</h2>
                 <Show when={value().location}>
                   <small>{value().location}</small>
                 </Show>
               </div>
             </header>
             <div ref={body} class="find-preview-prose">
-              <Show when={value().targetId}>
-                <BlockTree
-                  rows={outlineRows()}
-                  block={id => previewBlocks().get(id)}
-                  workshop={props.workshop}
-                  interactive={false}
-                  highlight={props.query}
-                />
+              <Show when={surround()}>
+                {around => (
+                  <BlockTree
+                    rows={around().rows}
+                    block={id => around().blocks.get(id)}
+                    workshop={props.workshop}
+                    interactive={false}
+                    highlight={props.query}
+                  />
+                )}
               </Show>
               <For each={previewLines()}>
                 {line =>

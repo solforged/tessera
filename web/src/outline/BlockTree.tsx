@@ -4,11 +4,11 @@ import type { OpenTarget } from '../core/contract';
 import { BlockText } from './BlockText';
 import './block-tree.css';
 
-/** One read-only row: `context` is a dimmed ancestor, `focus` the block a reader came for. */
+/** One read-only row: `context` is a dimmed ancestor, `focus` the block a reader came for, `gap` rows left out (its `id` names no block). */
 export interface TreeRow {
   id: string;
   depth: number;
-  role: 'context' | 'focus' | 'body';
+  role: 'context' | 'focus' | 'body' | 'gap';
 }
 /** What a row shows, read live from a page document or frozen from a quote. */
 export interface TreeBlock {
@@ -61,6 +61,8 @@ export function BlockTree(props: {
   return (
     <For each={props.rows}>
       {row => {
+        if (row.role === 'gap')
+          return <div class="block-tree-row gap" aria-hidden="true" style={{ '--depth': row.depth }} />;
         const block = () => props.block(row.id);
         return (
           <div

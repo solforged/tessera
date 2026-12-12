@@ -76,6 +76,9 @@ function refresh(root: Item | null) {
   update(root);
 }
 
+/** One empty list for every row without children, so reading a leaf allocates nothing. */
+const noChildren: readonly string[] = Object.freeze([]);
+
 /** Adapted from spike 2's implicit treap. Text does not live in the index. */
 export class OutlineIndex implements OutlineReader {
   private tree: Item | null = null;
@@ -102,7 +105,7 @@ export class OutlineIndex implements OutlineReader {
   }
   children(id: string): readonly string[] {
     this.version();
-    return this.childIds.get(id) ?? [];
+    return this.childIds.get(id) ?? noChildren;
   }
   at(index: number): OutlineRow {
     let item = this.tree;
@@ -171,14 +174,14 @@ export class OutlineIndex implements OutlineReader {
     return siblings[siblings.indexOf(id) - 1] ?? null;
   }
   replace(rows: OutlineRow[]) {
-    const old = this.slice(0, this.size());
-    if (
-      old.length === rows.length &&
-      old.every(
-        (row, i) => row.id === rows[i]!.id && row.parentId === rows[i]!.parentId && row.depth === rows[i]!.depth,
-      )
-    )
-      return;
+    let same = this.size() === rows.length,
+      at = 0;
+    if (same)
+      this.each(0, rows.length, row => {
+        const next = rows[at++]!;
+        if (row.id !== next.id || row.parentId !== next.parentId || row.depth !== next.depth) same = false;
+      });
+    if (same) return;
     this.byId.clear();
     this.childIds.clear();
     this.tree = this.build(rows);
@@ -192,8 +195,9 @@ export class OutlineIndex implements OutlineReader {
       const siblings = this.childIds.get(item.row.parentId);
       if (siblings) siblings.splice(siblings.indexOf(item.row.id), 1);
     });
-    this.tree = merge(merge(before, this.build(rows)), after);
-    this.reorderParents(new Set(rows.map(row => row.parentId)));
+    const added = new Map<string, number>();
+    this.tree = merge(merge(before, this.build(rows, added)), after);
+    this.place(added);
     this.changed();
   }
   move(id: string, parentId: string, after: string | null) {
@@ -211,10 +215,28 @@ export class OutlineIndex implements OutlineReader {
   private changed() {
     this.change[1](value => value + 1);
   }
-  private reorderParents(parents: Set<string>) {
-    for (const parent of parents) this.childIds.get(parent)?.sort((a, b) => this.indexOf(a) - this.indexOf(b));
+  /** Rows built into the tree were appended to their parents' lists; put each run among the parent's older children. */
+  private place(added: ReadonlyMap<string, number>) {
+    for (const [parent, count] of added) {
+      const siblings = this.childIds.get(parent)!;
+      const old = siblings.length - count;
+      if (!old) continue;
+      const at = this.indexOf(siblings[old]!);
+      let low = 0,
+        high = old;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (this.indexOf(siblings[middle]!) < at) low = middle + 1;
+        else high = middle;
+      }
+      if (low === old) continue;
+      const run = siblings.splice(old, count),
+        later = siblings.splice(low);
+      for (const id of run) siblings.push(id);
+      for (const id of later) siblings.push(id);
+    }
   }
-  private build(rows: OutlineRow[]): Item | null {
+  private build(rows: OutlineRow[], added?: Map<string, number>): Item | null {
     const stack: Item[] = [];
     let root: Item | null = null;
     for (const row of rows) {
@@ -242,6 +264,7 @@ export class OutlineIndex implements OutlineReader {
       const children = this.childIds.get(row.parentId) ?? [];
       children.push(row.id);
       this.childIds.set(row.parentId, children);
+      if (added) added.set(row.parentId, (added.get(row.parentId) ?? 0) + 1);
     }
     refresh(root);
     return root;

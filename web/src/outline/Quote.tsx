@@ -13,11 +13,7 @@ import './quote.css';
 
 /** One status read per page, not one request per visible quote. Text typing does not scan the outline. */
 export function createQuoteStatus(doc: PageDocument, workshop: WorkshopClient) {
-  const hasQuotes = createMemo(() => {
-    doc.outline.version();
-    for (let index = 0; index < doc.outline.size(); index++) if (doc.block(doc.outline.idAt(index))?.quote) return true;
-    return false;
-  });
+  const hasQuotes = createMemo(() => doc.capabilityIds('quote').length > 0);
   const settled = createSettledChanges(workshop);
   let request: AbortController | undefined;
   onCleanup(() => request?.abort());

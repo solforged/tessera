@@ -1,6 +1,6 @@
 import { batch, createSignal } from 'solid-js';
 import type { Signal } from 'solid-js';
-import { createStore } from 'solid-js/store';
+import { createStore, unwrap } from 'solid-js/store';
 import type { SetStoreFunction } from 'solid-js/store';
 import { ulid } from 'ulid';
 import { ApiError } from '../api/client';
@@ -8,6 +8,8 @@ import type { Batch, Block, BlockCapabilities, Committed, PageView, TextRewrite,
 import type {
   BlockClipboard,
   BlockState,
+  CapabilityKind,
+  CitingRow,
   DocumentChange,
   Edit,
   EditResult,
@@ -18,6 +20,8 @@ import type {
   SourceDetailsEdit,
 } from './contract';
 import type { Caret } from '../core/contract';
+import { CapabilityRows } from './capability-rows';
+import { CitingIndex } from './citing-rows';
 import { OutlineIndex } from './outline-index';
 import type { Action, Command, HistoryEntry, PageCommand, Snapshot } from './types';
 import { emptyCapabilities, isCapabilityAction, questionStatus, sameState, sourceState } from './types';
@@ -149,6 +153,10 @@ const stateOf = (block: Block): BlockState => ({
 export class Document implements PageDocument {
   readonly outline: OutlineIndex;
   readonly baseOutline: OutlineIndex;
+  /** Rows that can give the page a siglum, kept current by every write to a cell. */
+  private readonly citing: CitingIndex;
+  /** Rows holding a question or a quote, kept current by the same write hook. */
+  private readonly capabilityRows: CapabilityRows;
   readonly baseBlocks = new Map<string, Block>();
   private baseManualTypes = new Map<string, string[]>();
   readonly baseCapabilities = new Map<string, BlockCapabilities>();
@@ -220,6 +228,8 @@ export class Document implements PageDocument {
   ) {
     this.outline = new OutlineIndex(pageId);
     this.baseOutline = new OutlineIndex(pageId);
+    this.citing = new CitingIndex(pageId, this.outline);
+    this.capabilityRows = new CapabilityRows(pageId);
     void host.ready
       .then(() => {
         if (this.status() === 'loading') return this.reload();
@@ -244,6 +254,20 @@ export class Document implements PageDocument {
   }
   private presenceChanged(id: string) {
     this.presence.get(id)?.[1](value => value + 1);
+    this.syncCitingRow(id);
+  }
+  /** A cell was created, written or removed; only rows that cite sources or hold a perspective are listed. */
+  private syncCitingRow(id: string) {
+    const cell = this.cells.get(id);
+    const state = cell && unwrap(cell.state);
+    this.citing.sync(id, state);
+    this.capabilityRows.sync(id, state);
+  }
+  citingRows(): readonly CitingRow[] {
+    return this.citing.rows();
+  }
+  capabilityIds(kind: CapabilityKind): readonly string[] {
+    return this.capabilityRows.ids(kind);
   }
   /** Page-only renames refresh cached manual labels without rewriting member text. */
   renameManualType(before: string, after: string) {
@@ -494,7 +518,7 @@ export class Document implements PageDocument {
         conflict: cell.state.conflict,
       });
     else {
-      const [state, set] = createStore<MutableBlockState>({
+      const [state, write] = createStore<MutableBlockState>({
         ...stateOf(block),
         ...sidecar,
         image,
@@ -502,6 +526,12 @@ export class Document implements PageDocument {
         manual_types,
         pending,
       });
+      // Every write to a cell, wherever it starts, keeps the list of citing rows current.
+      const id = block.id;
+      const set: SetStoreFunction<MutableBlockState> = (...values: unknown[]) => {
+        Reflect.apply(write, undefined, values);
+        this.syncCitingRow(id);
+      };
       this.cells.set(block.id, { state, set });
       this.presenceChanged(block.id);
     }

@@ -4,6 +4,8 @@ import type * as Solid from 'solid-js';
 import { freePort, startService, type WorkshopService } from '../testing/service';
 import { ulid } from 'ulid';
 import type { ChangeSocket } from '../api/client';
+import type { Document } from '../document/page-document';
+import { emptyCapabilities } from '../document/types';
 import type { Workshop } from '../workflows/workshop';
 
 // Dynamic imports are intentional here: mock Solid's SSR boundary before loading its consumers.
@@ -15,7 +17,7 @@ const { createApi } = await import('../api/client');
 const { emptyMetadata } = await import('../library/details');
 const { citedSigla } = await import('../library/sigla');
 const { createWorkshopClient } = await import('../workflows/workshop');
-const { createCitationSources, createCitedSources } = await import('./source-reads');
+const { createCitedSources, createPageCitations } = await import('./source-reads');
 const { textTokens } = await import('../document/text-tokens');
 
 const port = freePort();
@@ -128,10 +130,8 @@ test('an open concept page rereads a cited source only when that source changes'
   );
   // The page's sigla, wired as the outline pane wires them.
   const { sigla, dispose } = createRoot(dispose => {
-    const texts = () => conceptDoc.outline.children(concept).map(id => conceptDoc.block(id)?.text ?? '');
-    const referenceSources = createCitationSources(workshop, texts);
-    const cited = createMemo(() => [...(referenceSources()?.keys() ?? [])]);
-    const records = createCitedSources(workshop, cited);
+    const { citedSources } = createPageCitations(workshop, conceptDoc, () => null);
+    const records = createCitedSources(workshop, citedSources);
     return { sigla: createMemo(() => citedSigla(records())), dispose };
   });
   try {
@@ -180,6 +180,177 @@ test('an open concept page rereads a cited source only when that source changes'
       ],
     });
     await eventually(() => sigla().get(source) === 'WEI', 'the renamed author did not change the siglum');
+  } finally {
+    dispose();
+  }
+}, 20000);
+
+async function addSource(title: string, author: string) {
+  const plan = await api.planRecord({ ...emptyMetadata(), title, creators: [{ name: author, role: 'author' }] });
+  await workshop.commit(plan.operations, 'Add source');
+  return plan.source_id;
+}
+
+// A page with one plain row, two rows citing a source with wording or a locator, and a bare mention of one.
+async function citingPage() {
+  const popper = await addSource(`Conjectures and Refutations ${ulid()}`, 'Karl Popper');
+  const arendt = await addSource(`The Human Condition ${ulid()}`, 'Hannah Arendt');
+  const page = ulid(),
+    plain = ulid(),
+    arendtRow = ulid(),
+    popperRow = ulid(),
+    mention = ulid();
+  await api.submit({
+    actor: { kind: 'person' },
+    operations: [
+      { op: 'create_page', id: page, title: `Citing rows ${page}` },
+      { op: 'insert', id: plain, parent_id: page, after: null, text: 'A plain thought', heading: null },
+      {
+        op: 'insert',
+        id: arendtRow,
+        parent_id: page,
+        after: plain,
+        text: `As [[${arendt}|Arendt]] argues`,
+        heading: null,
+      },
+      {
+        op: 'insert',
+        id: popperRow,
+        parent_id: page,
+        after: arendtRow,
+        text: `See [[${popper}|Popper|ch. 2]]`,
+        heading: null,
+      },
+      {
+        op: 'insert',
+        id: mention,
+        parent_id: page,
+        after: popperRow,
+        text: `Only mentions [[${popper}]]`,
+        heading: null,
+      },
+    ],
+  });
+  const doc = workshop.open(page);
+  await eventually(() => doc.status() === 'ready' && workshop.connection() === 'live', 'the page did not load');
+  return { doc, page, popper, arendt, plain, arendtRow, popperRow, mention };
+}
+
+test('typing in rows that cite nothing never touches the list of citing rows', async () => {
+  const { doc, popper, arendt, plain, arendtRow, popperRow, mention } = await citingPage();
+  expect(doc.citingRows().map(row => [row.id, row.references])).toEqual([
+    [arendtRow, [arendt]],
+    [popperRow, [popper]],
+  ]);
+  let runs = 0;
+  const dispose = createRoot(dispose => {
+    createMemo(() => {
+      doc.citingRows();
+      runs++;
+    });
+    return dispose;
+  });
+  try {
+    const listed = doc.citingRows();
+    const type = (id: string, text: string) => expect(doc.edit({ kind: 'text', id, text }).ok).toBe(true);
+    // Plain text, a bare mention and reworded wording for the same source leave the list as it was.
+    type(plain, 'A plain thought, revised');
+    type(mention, `Only mentions [[${popper}]] in passing`);
+    type(arendtRow, `As [[${arendt}|Hannah Arendt]] argues`);
+    expect(doc.citingRows()).toBe(listed);
+    expect(runs).toBe(1);
+    // A reference gains authored wording while still unsaved, then loses it.
+    type(mention, `Only mentions [[${popper}|Popper]] in passing`);
+    expect(doc.citingRows().map(row => row.id)).toEqual([arendtRow, popperRow, mention]);
+    type(mention, `Only mentions [[${popper}]] in passing`);
+    expect(doc.citingRows().map(row => row.id)).toEqual([arendtRow, popperRow]);
+  } finally {
+    dispose();
+  }
+}, 20000);
+
+test('citing rows follow moves, removal with undo, and perspectives', async () => {
+  const { doc, page, plain, arendtRow, popperRow } = await citingPage();
+  const listed = () => doc.citingRows().map(row => row.id);
+  expect(doc.edit({ kind: 'move', ids: [popperRow], direction: 'up' }).ok).toBe(true);
+  expect(listed()).toEqual([popperRow, arendtRow]);
+  expect(doc.edit({ kind: 'delete', ids: [arendtRow] }).ok).toBe(true);
+  expect(listed()).toEqual([popperRow]);
+  doc.undo();
+  expect(listed()).toEqual([popperRow, arendtRow]);
+  expect(doc.edit({ kind: 'position', id: plain, value: true }).ok).toBe(true);
+  expect(doc.citingRows().map(row => [row.id, row.subject])).toEqual([
+    [plain, page],
+    [popperRow, null],
+    [arendtRow, null],
+  ]);
+  expect(doc.edit({ kind: 'position', id: plain, value: false }).ok).toBe(true);
+  expect(listed()).toEqual([popperRow, arendtRow]);
+}, 20000);
+
+test('edits and citations from elsewhere reach the list of citing rows', async () => {
+  const { doc, page, popper, arendt, plain, arendtRow, popperRow, mention } = await citingPage();
+  const remote = await api.submit({
+    actor: { kind: 'agent', name: 'source reads test' },
+    operations: [
+      {
+        op: 'edit_text',
+        id: plain,
+        base_revision: (await api.block(plain)).revision,
+        text: `Remote [[${arendt}|Arendt]]`,
+      },
+    ],
+  });
+  await eventually(
+    () => doc.block(plain)?.text.startsWith('Remote') === true && workshop.changeSequence() >= remote.seq,
+    'the remote edit did not arrive',
+  );
+  expect(doc.citingRows().map(row => row.id)).toEqual([plain, arendtRow, popperRow]);
+
+  const citation = {
+    id: ulid(),
+    block_id: mention,
+    source_id: popper,
+    snapshot_id: ulid(),
+    start: { passage_id: ulid(), offset: 0 },
+    end: { passage_id: ulid(), offset: 4 },
+    quote: 'Only',
+    locator: 'p. 1',
+    ordinal: 0,
+    triage: null,
+    color: null,
+  };
+  (doc as Document).receiveCapabilities([
+    { ...emptyCapabilities(mention), citations: [citation] },
+    // A highlight quoting this page's own source needs no mark.
+    { ...emptyCapabilities(arendtRow), citations: [{ ...citation, id: ulid(), block_id: arendtRow, source_id: page }] },
+  ]);
+  expect(doc.citingRows().map(row => [row.id, row.cited])).toEqual([
+    [plain, []],
+    [arendtRow, []],
+    [popperRow, []],
+    [mention, [popper]],
+  ]);
+}, 20000);
+
+test('the apparatus lists sources in order of first appearance from the citing rows alone', async () => {
+  const { doc, popper, arendt, plain, popperRow } = await citingPage();
+  const { citedSources, dispose } = createRoot(dispose => ({
+    ...createPageCitations(workshop, doc, id => (id === plain ? popper : null)),
+    dispose,
+  }));
+  try {
+    await eventually(() => citedSources().length === 2, 'the references did not resolve to sources');
+    expect(citedSources()).toEqual([arendt, popper]);
+    expect(doc.edit({ kind: 'move', ids: [popperRow], direction: 'up' }).ok).toBe(true);
+    expect(citedSources()).toEqual([popper, arendt]);
+    expect(doc.edit({ kind: 'move', ids: [popperRow], direction: 'down' }).ok).toBe(true);
+    expect(citedSources()).toEqual([arendt, popper]);
+    // A perspective's source stands where its own row does.
+    expect(doc.edit({ kind: 'position', id: plain, value: true }).ok).toBe(true);
+    expect(citedSources()).toEqual([popper, arendt]);
+    expect(doc.edit({ kind: 'delete', ids: [plain] }).ok).toBe(true);
+    expect(citedSources()).toEqual([arendt, popper]);
   } finally {
     dispose();
   }

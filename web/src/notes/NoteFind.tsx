@@ -18,7 +18,8 @@ export function NoteFind(props: {
   query: Query;
   plural: string;
   workshop: WorkshopClient;
-  onChange(query: Query): void;
+  /** `live` marks plain words still being typed; completed terms, Enter and chips are committed. */
+  onChange(query: Query, live?: boolean): void;
   children?: JSX.Element;
 }) {
   const [draft, setDraft] = createSignal(props.query.text ?? '');
@@ -145,7 +146,7 @@ export function NoteFind(props: {
     setProblem('');
     // Plain words filter immediately; colon terms resolve when completed or submitted.
     if (!/\b(links|from|cites|is|revisit):/.test(text))
-      props.onChange({ ...props.query, text: text.trim() || null, offset: 0 });
+      props.onChange({ ...props.query, text: text.trim() || null, offset: 0 }, !!text.trim());
     else if (
       (parseNoteFind(text).terms.length || parseNoteFind(text).filters.length) &&
       (/"\s*$/.test(text) || /\s$/.test(text))

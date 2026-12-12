@@ -118,6 +118,20 @@ export interface OutlineReader {
   subtreeEnd(index: number): number;
 }
 
+/**
+ * A row that can give its page a siglum. Everything here comes from the row's own cell; the source behind a
+ * perspective comes from its fields and the passages beneath it, which the reader resolves.
+ */
+export interface CitingRow {
+  readonly id: string;
+  /** The page this row's perspective is about, or null when the row is not a perspective. */
+  readonly subject: string | null;
+  /** Sources its citations quote, in creation order, leaving out the page itself. */
+  readonly cited: readonly string[];
+  /** Stable references in its text that carry authored wording or a locator, in order. */
+  readonly references: readonly string[];
+}
+
 /** Ordinary source fields, source capability and explicit page tags in one command. */
 export interface SourceDetailsEdit {
   kind: 'sourceDetails';
@@ -410,6 +424,9 @@ export type SaveState =
   /** A batch was rejected and needs attention; `saveMessage` says why. */
   | 'error';
 
+/** What few rows of a page hold, so a summary can read a short list of them instead of scanning every row. */
+export type CapabilityKind = 'question' | 'quote' | 'task' | 'project' | 'manual' | 'entry';
+
 /** One page's shared document. Both panes showing a page share one instance. */
 export interface PageDocument {
   readonly pageId: string;
@@ -430,6 +447,19 @@ export interface PageDocument {
   /** Changes whenever any block's archived flag changes. */
   archivedVersion(): number;
   outline: OutlineReader;
+  /**
+   * Rows that cite another source, name one with authored wording or a locator, or hold a perspective, in
+   * outline order. Ordinary rows are never listed, so typing in one neither changes this nor costs by the
+   * size of the page. Reactive to those rows and, while any exist, to structure.
+   */
+  citingRows(): readonly CitingRow[];
+  /**
+   * Rows holding a question, quote, task or project, carrying manual types (`manual`), or whose whole text is one
+   * reference (`entry`, the shape of a field entry; the reader says which name a defined field), in no particular order
+   * and archived ones included. Reactive to rows gaining or losing it only, never to typing or moves; reading a listed
+   * block's own state still tracks that block alone.
+   */
+  capabilityIds(kind: CapabilityKind): readonly string[];
   /** Capture selected roots and every descendant, including folded and archived rows. */
   clipboard(ids: readonly string[], cut?: boolean): BlockClipboard;
   /** Resolve a cut's shared restore tickets before changing its destination. */

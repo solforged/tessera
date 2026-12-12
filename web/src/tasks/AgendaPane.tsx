@@ -65,6 +65,9 @@ type AgendaPopup =
   | { kind: 'name'; anchor: HTMLElement; action: 'create' | 'rename'; id: string; saved: TaskView | null }
   | { kind: 'delete'; anchor: HTMLElement; saved: TaskView };
 
+/** Text typed into a condition waits this long for its next keystroke before rows are asked for. */
+const typingDelay = 150;
+
 export function AgendaPane(props: AgendaPaneProps) {
   const phone = isPhone();
   // Desktop strips begin at the chosen day; a phone's is always a Monday-to-Sunday week, as Week's is.
@@ -274,6 +277,8 @@ export function AgendaPane(props: AgendaPaneProps) {
   const latestSaved = () => savedViews.saved() ?? null;
   let restoredScroll = false;
   let requested: { mode: AgendaViewState['mode']; date: string; query: TaskQuery } | null = null;
+  // The query a typed edit produced, until the fetch that shows it takes the mark and waits for a pause.
+  let typedQuery: TaskQuery | undefined;
   createEffect(
     on(
       () => props.view,
@@ -338,9 +343,11 @@ export function AgendaPane(props: AgendaPaneProps) {
   );
   const dirty = createMemo(() => !!saved() && (hasInputDraft() || !taskQueriesEqual(query(), saved()!.query)));
   const remoteChanged = createMemo(() => dirty() && !!latestSaved() && latestSaved()!.revision !== saved()!.revision);
-  const update = (patch: Partial<AgendaViewState>) => {
+  /** `typed` marks a query edit made of keystrokes: its rows wait for a pause, where any other change asks at once. */
+  const update = (patch: Partial<AgendaViewState>, typed = false) => {
     const next = { ...view(), ...patch, scroll: patch.scroll ?? scroll?.scrollTop ?? view().scroll };
     next.query = copyTaskQuery({ ...next.query, context_date: contextFor(next) });
+    typedQuery = typed ? next.query : undefined;
     setView(next);
     props.onViewChange({ ...next, query: copyTaskQuery(next.query) });
     if (patch.scroll !== undefined && scroll) scroll.scrollTop = patch.scroll;
@@ -349,7 +356,8 @@ export function AgendaPane(props: AgendaPaneProps) {
   createEffect(() => {
     const currentMode = mode();
     const currentDate = date();
-    const value = copyTaskQuery(query());
+    const shown = query();
+    const value = copyTaskQuery(shown);
     props.workshop.changed('tasks');
     refresh();
     let current = true;
@@ -370,10 +378,16 @@ export function AgendaPane(props: AgendaPaneProps) {
       setLoading(true);
     }
     requested = { mode: currentMode, date: currentDate, query: value };
+    // Typing waits for a pause; navigation, saved views and committed filters ask at once.
+    const typed = typedQuery === shown && currentMode === 'tasks';
+    typedQuery = undefined;
+    const controller = new AbortController();
     const timer = setTimeout(
       () => {
         const load =
-          currentMode === 'agenda' ? props.workshop.api.agenda(currentDate) : props.workshop.api.taskQuery(value);
+          currentMode === 'agenda'
+            ? props.workshop.api.agenda(currentDate, controller.signal)
+            : props.workshop.api.taskQuery(value, controller.signal);
         void load
           .then(result => {
             if (!current) return;
@@ -394,14 +408,25 @@ export function AgendaPane(props: AgendaPaneProps) {
             }
           });
       },
-      currentMode === 'tasks' ? 150 : 0,
+      typed ? typingDelay : 0,
     );
     onCleanup(() => {
       current = false;
       clearTimeout(timer);
+      controller.abort();
     });
   });
+  // Day's strip and Upcoming read these rows, as do a phone's Week band and a narrow Week's ledger. Tasks and a wide
+  // Week, which loads its own calendar, do not.
+  const stripShown = createMemo(() => mode() === 'agenda' || (mode() === 'week' && (phone || narrowWeek())));
   createEffect(() => {
+    if (!stripShown()) {
+      // What the strip held is stale by the time it is shown again, so that load starts empty.
+      weekRange = undefined;
+      setWeekError('');
+      setWeekLoading(false);
+      return;
+    }
     // A phone's strip pages through weeks: the one shown and its neighbours carry dots.
     const paged = phone && mode() === 'agenda';
     const stripFrom = paged ? (shiftCalendarDate(stripStart(), -7) ?? stripStart()) : stripStart();
@@ -701,12 +726,17 @@ export function AgendaPane(props: AgendaPaneProps) {
     const template = props.workshop.todayTemplate();
     return sectionTarget(template, captureSection(template).id);
   };
+  // The strip's first day follows the day and mode in the same update, so a navigation asks for its rows once.
+  const navigate = (patch: Partial<AgendaViewState>) =>
+    batch(() => {
+      const next = { ...view(), ...patch };
+      setStripStart(stripStartFor(next.mode, next.date));
+      update(patch);
+    });
   const changeDay = (input: string) => {
     const parsed = parseTaskDate(input, date());
-    if (parsed.ok && parsed.date) {
-      setStripStart(stripStartFor(mode(), parsed.date));
-      update({ date: parsed.date, scroll: 0 });
-    } else if (!parsed.ok) setError(parsed.error);
+    if (parsed.ok && parsed.date) navigate({ date: parsed.date, scroll: 0 });
+    else if (!parsed.ok) setError(parsed.error);
   };
   const clock = createClock(props.workshop);
   const now = () => (date() === props.workshop.todayDate() ? clock() : undefined);
@@ -890,20 +920,14 @@ export function AgendaPane(props: AgendaPaneProps) {
           <Button
             aria-pressed={mode() === 'agenda'}
             disabled={busy()}
-            onClick={() => {
-              setStripStart(stripStartFor('agenda', date()));
-              update({ mode: 'agenda', scroll: 0 });
-            }}
+            onClick={() => navigate({ mode: 'agenda', scroll: 0 })}
           >
             Day
           </Button>
           <Button
             aria-pressed={mode() === 'week'}
             disabled={busy()}
-            onClick={() => {
-              setStripStart(stripStartFor('week', date()));
-              update({ mode: 'week', scroll: 0 });
-            }}
+            onClick={() => navigate({ mode: 'week', scroll: 0 })}
           >
             Week
           </Button>
@@ -1098,7 +1122,7 @@ export function AgendaPane(props: AgendaPaneProps) {
                   limitInput={limitInput()}
                   onRecentInput={setRecentInput}
                   onLimitInput={setLimitInput}
-                  onChange={value => update({ query: value })}
+                  onChange={(value, typed) => update({ query: value }, typed)}
                 />
                 <Show when={nonemptyQuery() && (!saved() || dirty())}>
                   <Button

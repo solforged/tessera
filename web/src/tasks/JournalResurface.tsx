@@ -1,8 +1,6 @@
 import { Show, createEffect, createMemo, createRoot, createSignal, createUniqueId, onCleanup } from 'solid-js';
 import type { Surfacing, SurfacingAction } from '../api/types';
 import type { WorkshopClient } from '../document/contract';
-import { highlightSections } from '../library/highlights';
-import type { HighlightSection } from '../library/highlights';
 import { highlightLocation } from '../library/query';
 import { shortSourceTitle } from '../outline/source';
 import type { OpenTarget } from '../core/contract';
@@ -50,11 +48,6 @@ export function JournalResurface(props: JournalResurfaceProps) {
   const [items, setItems] = createSignal<Surfacing[]>([], { equals: sameData });
   const [index, setIndex] = createSignal(0);
   const currentItem = createMemo(() => items()[Math.min(index(), items().length - 1)]);
-  // Snapshot sections come from the cache below, so unchanged entries keep their identity across refreshes.
-  const [sections, setSections] = createSignal(new Map<string, HighlightSection[]>(), {
-    equals: (a, b) => a.size === b.size && [...a].every(([key, value]) => b.get(key) === value),
-  });
-  const cache = new Map<string, HighlightSection[]>();
   // Only a new date blanks the section; refreshes after edits keep the current card in place until new rows arrive.
   const [loaded, setLoaded] = createSignal(false);
   const slow = createSlowFlag(() => !loaded());
@@ -84,18 +77,8 @@ export function JournalResurface(props: JournalResurfaceProps) {
     }
     void props.workshop.api
       .resurfacing(date, 3, controller.signal)
-      .then(async rows => {
-        const snapshots = [...new Set(rows.map(row => row.citation.snapshot_id))];
-        const entries = await Promise.all(
-          snapshots.map(async snapshot => {
-            const value =
-              cache.get(snapshot) ?? (await highlightSections(props.workshop.api, snapshot, controller.signal));
-            cache.set(snapshot, value);
-            return [snapshot, value] as const;
-          }),
-        );
+      .then(rows => {
         if (!controller.signal.aborted && current === generation) {
-          setSections(new Map(entries));
           setItems(rows);
           setLoaded(true);
           setIndex(value => Math.min(value, Math.max(0, rows.length - 1)));
@@ -198,9 +181,8 @@ export function JournalResurface(props: JournalResurfaceProps) {
           {/* Unkeyed, so a refresh that changes one field updates it in place instead of remounting the card. */}
           <Show when={currentItem()}>
             {row => {
-              const location = createMemo(() =>
-                highlightLocation(row().citation, sections().get(row().citation.snapshot_id) ?? []),
-              );
+              // The service names each citation's chapter from its snapshot's contents, so the card reads no contents itself.
+              const location = createMemo(() => highlightLocation(row().citation, []));
               return (
                 <article class="resurface-card" data-citation-id={row().citation.id}>
                   <span

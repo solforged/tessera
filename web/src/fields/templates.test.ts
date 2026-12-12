@@ -1,5 +1,33 @@
 import { describe, expect, test } from 'bun:test';
-import { entryAnchor, nextValueToFill } from './templates';
+import type { ApiClient } from '../api/client';
+import type { Fields } from '../api/types';
+import { createTemplateCache, entryAnchor, nextValueToFill } from './templates';
+
+const summaries = (...types: [id: string, name: string][]) =>
+  ({ fields: [{ id: 'field', types: types.map(([id, name]) => ({ id, name })) }] }) as unknown as Fields;
+const cacheOf = (fields: Fields) =>
+  createTemplateCache(
+    {} as ApiClient,
+    () => fields,
+    () => null,
+  );
+
+describe('template availability', () => {
+  test('a type has a template once a field names it, by title or id, and no other does', () => {
+    const cache = cacheOf(summaries(['01PERSON', 'Person']));
+    expect(cache.anyTemplate()).toBe(true);
+    expect(cache.hasTemplate(['person'])).toBe(true);
+    expect(cache.hasTemplate(['01person'])).toBe(true);
+    expect(cache.hasTemplate(['place', 'person'])).toBe(true);
+    expect(cache.hasTemplate(['place'])).toBe(false);
+    expect(cache.hasTemplate([])).toBe(false);
+  });
+  test('without any field naming a type nothing has a template', () => {
+    const cache = cacheOf(summaries());
+    expect(cache.anyTemplate()).toBe(false);
+    expect(cache.hasTemplate(['person'])).toBe(false);
+  });
+});
 
 const template = ['author', 'published', 'status', 'rating'];
 

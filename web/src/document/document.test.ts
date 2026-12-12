@@ -36,7 +36,13 @@ import { clipboardText, parseBlockClipboard } from './clipboard';
 import { linkMentionEdit } from './link-mention';
 import { positionRelations, readingPassages } from '../outline/perspectives';
 import { addArrival, embedTarget } from '../outline/streams';
-import { isReadingSubject, readingDisagreementRows, readingRegister } from '../outline/read-register';
+import {
+  isReadingSubject,
+  localPositionCount,
+  positionRows,
+  readingDisagreementRows,
+  readingRegister,
+} from '../outline/read-register';
 import { ensureField } from '../outline/source-fields';
 import { changeRevisit } from '../review/revisits';
 import { TaskSourceHistory } from '../tasks/source-history';
@@ -1683,6 +1689,64 @@ describe('real workshop operations and recovery', () => {
     emptyQuestion.doc.release();
   });
 
+  test('perspectives are found without scanning rows, in outline order, through archive, delete, undo and reload', async () => {
+    const instance = await client();
+    const { id, doc, first } = await page(instance, 'A subject');
+    expect(positionRows(doc)).toEqual([]);
+    const reading = success(doc.edit({ kind: 'insert', parentId: id, after: first, text: 'A reading' })).created[0]!;
+    const later = success(doc.edit({ kind: 'insert', parentId: id, after: reading, text: 'A later reading' }))
+      .created[0]!;
+    // Added out of outline order, found in outline order.
+    success(doc.edit({ kind: 'position', id: later, value: true }));
+    success(doc.edit({ kind: 'position', id: reading, value: true }));
+    expect(positionRows(doc)).toEqual([reading, later]);
+    expect(localPositionCount(doc)).toBe(2);
+    // Typing changes nothing about what is listed, so summaries over it have nothing to redo.
+    const listed = doc.citingRows();
+    success(doc.edit({ kind: 'text', id: first, text: 'A subject, typed into' }));
+    success(doc.edit({ kind: 'text', id: reading, text: 'A reading, typed into' }));
+    expect(doc.citingRows()).toBe(listed);
+
+    success(doc.edit({ kind: 'archive', id: reading, archived: true }));
+    expect(positionRows(doc)).toEqual([later]);
+    expect(positionRows(doc, true)).toEqual([reading, later]);
+    expect(localPositionCount(doc)).toBe(1);
+    doc.undo();
+    expect(positionRows(doc)).toEqual([reading, later]);
+
+    success(doc.edit({ kind: 'delete', ids: [later] }));
+    expect(positionRows(doc, true)).toEqual([reading]);
+    doc.undo();
+    expect(positionRows(doc)).toEqual([reading, later]);
+
+    // Questions are listed apart from the citing rows, and typing leaves their list alone too.
+    expect(doc.capabilityIds('question')).toEqual([]);
+    success(
+      doc.edit({
+        kind: 'question',
+        id: first,
+        value: { unsettled: false, parked: false, accepted: null, review_on: null },
+      }),
+    );
+    const questions = doc.capabilityIds('question');
+    expect(questions).toEqual([first]);
+    expect(doc.citingRows().some(row => row.id === first)).toBe(false);
+    success(doc.edit({ kind: 'text', id: first, text: 'A subject, typed into again' }));
+    expect(doc.capabilityIds('question')).toBe(questions);
+    success(doc.edit({ kind: 'question', id: first, value: null }));
+    expect(doc.capabilityIds('question')).toEqual([]);
+
+    await instance.flush();
+    await (doc as Document).reload(false);
+    expect(positionRows(doc)).toEqual([reading, later]);
+    success(doc.edit({ kind: 'position', id: reading, value: false }));
+    expect(positionRows(doc)).toEqual([later]);
+    await instance.flush();
+    await (doc as Document).reload(false);
+    expect(positionRows(doc)).toEqual([later]);
+    doc.release();
+  });
+
   test('adding field entries with their values is one undo step and persists', async () => {
     const instance = await client();
     const fields = await api.fields();
@@ -2133,6 +2197,29 @@ describe('real workshop operations and recovery', () => {
     await expect(first.undoSetting()).rejects.toThrow();
     expect((await api.settings()).settings.find(setting => setting.key === 'vim')?.value).toBe('false');
     await first.setSetting('time_zone', originalZone);
+  });
+  test('settings the service has not changed stay published as they were, and a changed one replaces them', async () => {
+    const first = await client();
+    const second = await client();
+    await eventually(
+      () => first.connection() === 'live' && second.connection() === 'live',
+      'settings streams did not connect',
+    );
+    const before = first.settings()!;
+    await first.refreshSettings();
+    await first.today();
+    await first.flush();
+    expect(first.settings()).toBe(before);
+    const zone = before.time_zone === 'Pacific/Kiritimati' ? 'UTC' : 'Pacific/Kiritimati';
+    await second.setSetting('time_zone', zone);
+    await eventually(() => first.settings()?.time_zone === zone, 'remote time zone did not arrive');
+    expect(first.settings()).not.toBe(before);
+    expect(first.todayDate()).toBe((await api.settings()).today);
+    const changed = first.settings();
+    await first.refreshSettings();
+    expect(first.settings()).toBe(changed);
+    await second.setSetting('time_zone', before.time_zone);
+    await eventually(() => first.settings()?.time_zone === before.time_zone, 'time zone did not return');
   });
   test('view deletion confirmation defaults on and supports setting undo and redo', async () => {
     const first = await client();

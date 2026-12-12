@@ -48,6 +48,11 @@ export interface PickerProps<T> {
   /** Persisted selection, distinct from the keyboard cursor. */
   isCurrent?(item: T): boolean;
   row(item: T, selected: boolean): JSX.Element;
+  /** The height in px that every row shares, which turns on windowing: only the rows in and near view are mounted, so a long
+   * list opens, scrolls and filters in constant work. The cursor, arrows, Home and End, paging, `aria-setsize` and search still
+   * span every item. Rows must be equally tall and unwrapped; this is the estimate they open with, and the real height is
+   * measured once they mount. Not with `section`. */
+  rowHeight?: number;
   /** Headings for contiguous item groups; item order and keyboard indices stay unchanged. */
   section?(item: T): string | undefined;
   disabledReason?(item: T): string | undefined;
@@ -73,6 +78,24 @@ interface Group<T> {
 }
 /** Elements that take the keys and presses they are given; the picker's list keys and focus rescue leave them alone. */
 const OWN_INPUT = 'button, a[href], input, textarea, select, summary, [contenteditable]:not([contenteditable="false"])';
+
+/** A windowed list of this many rows or fewer mounts whole: a window saves nothing there. */
+const WHOLE_LIST = 40;
+/** A window moves a chunk of rows at a time and keeps at least one chunk mounted beyond each edge of the view. */
+const ROW_CHUNK = 6;
+/** The view's height until the list is placed and has one to measure. */
+const OPENING_VIEW = 600;
+
+/** The rows to mount among `count` rows `size` px tall, for a view `viewport` tall that starts `top` px below the first row's top edge. */
+function rowWindow(count: number, size: number, top: number, viewport: number) {
+  if (count <= WHOLE_LIST || !(size > 0)) return { start: 0, end: count };
+  const first = Math.min(Math.max(0, Math.floor(top / size)), count - 1);
+  const last = Math.min(Math.max(first + 1, Math.ceil((top + viewport) / size)), count);
+  return {
+    start: Math.max(0, Math.floor(first / ROW_CHUNK) * ROW_CHUNK - ROW_CHUNK),
+    end: Math.min(count, Math.ceil(last / ROW_CHUNK) * ROW_CHUNK + ROW_CHUNK),
+  };
+}
 
 /** Input on top, rows below. Arrows and PageUp/PageDown move, Enter picks, typing filters. */
 export function Picker<T>(props: PickerProps<T>) {
@@ -124,6 +147,29 @@ export function Picker<T>(props: PickerProps<T>) {
     const item = items[Math.max(0, Math.min(index, items.length - 1))];
     if (item !== undefined) setCursor(props.key(item));
   };
+  // Rows of one height (`rowHeight`) mount only in and near view; padding stands in for the rest, so the list still scrolls its
+  // full length, and the cursor, keys and search still run over every item. The scroll position says which rows to mount.
+  // The list's own height is capped so the popup's measurement of its natural height cannot squeeze it and lose its place.
+  const windowed = props.rowHeight !== undefined && !props.section;
+  const [rowSize, setRowSize] = createSignal(props.rowHeight ?? 0);
+  const [viewport, setViewport] = createSignal(OPENING_VIEW);
+  const [scrolled, setScrolled] = createSignal(0);
+  const [origin, setOrigin] = createSignal(0);
+  const range = createMemo(
+    () =>
+      windowed ? rowWindow(shown().items.length, rowSize(), scrolled() - origin(), viewport()) : { start: 0, end: 0 },
+    { start: 0, end: 0 },
+    { equals: (a, b) => a.start === b.start && a.end === b.end },
+  );
+  let windowBox: HTMLDivElement | undefined;
+  const follow = () => setScrolled(list.scrollTop);
+  // The row height, the view's height and where the first row sits are known only once rows mount and the popup is placed.
+  const measure = () => {
+    const height = list.querySelector('.picker-row')?.getBoundingClientRect().height;
+    if (height) setRowSize(height);
+    if (list.clientHeight) setViewport(list.clientHeight);
+    if (windowBox) setOrigin(windowBox.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop);
+  };
   createComputed(() => {
     const items = shown().items,
       query = props.query;
@@ -144,9 +190,29 @@ export function Picker<T>(props: PickerProps<T>) {
     revealCenter = false,
     userMoved = false,
     margined: HTMLElement | undefined;
+  // A row that is not mounted has no box to find, so a windowed list scrolls to a row by its place in the list.
+  const revealRow = () => {
+    if (!list?.isConnected) return;
+    measure();
+    if (!list.clientHeight) return;
+    if (revealAt === 0 && !revealCenter) {
+      if (!userMoved) list.scrollTop = 0;
+    } else {
+      const top = origin() + revealAt * rowSize(),
+        bottom = top + rowSize();
+      if (revealCenter) list.scrollTop = Math.max(0, top + (rowSize() - list.clientHeight) / 2);
+      else if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    }
+    setScrolled(list.scrollTop);
+  };
   // Scroll only the list. scrollIntoView also scrolls every ancestor, and a popup that is still taking its height
   // turns that into a stale offset: the first row sits at the top and its group heading stays hidden above it.
   const reveal = () => {
+    if (windowed) {
+      revealRow();
+      return;
+    }
     const row = list?.isConnected ? list.querySelector<HTMLElement>('.picker-row.selected') : null;
     if (!row || !list.clientHeight) return;
     const previous = row.previousElementSibling;
@@ -212,6 +278,8 @@ export function Picker<T>(props: PickerProps<T>) {
         id={`${id}-${index()}`}
         role="option"
         aria-selected={props.isCurrent ? props.isCurrent(item) : index() === selected()}
+        aria-setsize={windowed ? shown().items.length : undefined}
+        aria-posinset={windowed ? index() + 1 : undefined}
         aria-disabled={!!reason()}
         aria-description={reason()}
         title={reason()}
@@ -232,6 +300,10 @@ export function Picker<T>(props: PickerProps<T>) {
   };
   // A page of rows from the cursor, keeping one row of overlap; rows taller than the list still move by one.
   const page = (direction: 1 | -1) => {
+    if (windowed) {
+      move(selected() + direction * Math.max(1, Math.floor(list.clientHeight / rowSize()) - 1));
+      return;
+    }
     const rows = list.querySelectorAll<HTMLElement>('.picker-row');
     const from = rows[selected()];
     if (!from) return;
@@ -308,6 +380,7 @@ export function Picker<T>(props: PickerProps<T>) {
     list.addEventListener('wheel', noteUserScroll, { passive: true });
     list.addEventListener('pointerdown', noteUserScroll);
     list.addEventListener('scroll', pinTop);
+    if (windowed) list.addEventListener('scroll', follow, { passive: true });
     // The list's height arrives with popup placement, after the first reveal. A scroll made against a short list sticks
     // once the popup grows, hiding the group heading above the first row.
     const observer = new ResizeObserver(() => reveal());
@@ -322,6 +395,7 @@ export function Picker<T>(props: PickerProps<T>) {
       list.removeEventListener('wheel', noteUserScroll);
       list.removeEventListener('pointerdown', noteUserScroll);
       list.removeEventListener('scroll', pinTop);
+      list.removeEventListener('scroll', follow);
       panel?.removeEventListener('keydown', keydown);
       panel?.removeEventListener('mousedown', mousedown);
       panel?.removeEventListener('click', click);
@@ -362,7 +436,11 @@ export function Picker<T>(props: PickerProps<T>) {
           aria-haspopup="listbox"
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={shown().items.length ? `${id}-${selected()}` : undefined}
+          aria-activedescendant={
+            shown().items.length && (!windowed || (selected() >= range().start && selected() < range().end))
+              ? `${id}-${selected()}`
+              : undefined
+          }
           aria-label={props.label}
           placeholder={props.placeholder}
           value={props.query}
@@ -378,6 +456,7 @@ export function Picker<T>(props: PickerProps<T>) {
         ref={list}
         id={listId}
         class="picker-list"
+        style={windowed ? { 'max-height': '100vh' } : undefined}
         role="listbox"
         aria-label={props.label}
         aria-busy={props.busy || undefined}
@@ -392,7 +471,26 @@ export function Picker<T>(props: PickerProps<T>) {
         <Show when={props.busy && !shown().items.length}>
           <p class="empty-state">Loading…</p>
         </Show>
-        <Show when={props.section} fallback={<For each={shown().items}>{row}</For>}>
+        <Show
+          when={props.section}
+          fallback={
+            windowed ? (
+              <div
+                ref={windowBox}
+                style={{
+                  'padding-top': `${range().start * rowSize()}px`,
+                  'padding-bottom': `${(shown().items.length - range().end) * rowSize()}px`,
+                }}
+              >
+                <For each={shown().items.slice(range().start, range().end)}>
+                  {(item, index) => row(item, () => range().start + index())}
+                </For>
+              </div>
+            ) : (
+              <For each={shown().items}>{row}</For>
+            )
+          }
+        >
           <For each={shown().groups}>
             {group => (
               <Show

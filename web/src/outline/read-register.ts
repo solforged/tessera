@@ -1,12 +1,10 @@
 import type { FieldDefinition, PositionQuestion } from '../api/types';
 import type { PageDocument } from '../document/contract';
-import type { OutlineIndex } from '../document/outline-index';
-import { fieldEntryId } from '../core/field-entry';
 import { matchFieldEntry } from '../table/query';
 import { positionFields, positionRelations, readingPassages } from './perspectives';
 import { earlierKey, verdictAssessments } from './assessments';
 import { isCatalogueField } from '../library/details';
-import { fieldBedRows, fieldRole } from '../fields/roles';
+import { definedFieldEntries, fieldBedRows, fieldRole } from '../fields/roles';
 import { fieldLabel } from '../fields/kinds';
 import { aliasesInHeader } from '../notes/aliases';
 export interface ReadingField {
@@ -47,15 +45,65 @@ export interface ReadingRegister {
   disagreements: ReadingDisagreement[];
 }
 
+/** Both lists compared by element, without serializing them. */
+function sameList<T>(a: readonly T[], b: readonly T[], same: (a: T, b: T) => boolean = (a, b) => a === b): boolean {
+  return a === b || (a.length === b.length && a.every((value, index) => same(value, b[index]!)));
+}
+const sameFields = (a: ReadingField[], b: ReadingField[]) =>
+  sameList(a, b, (a, b) => a.name === b.name && a.entryId === b.entryId);
+const sameSlip = (a: ReadingSlip, b: ReadingSlip) =>
+  a.id === b.id &&
+  a.holderId === b.holderId &&
+  sameFields(a.gist, b.gist) &&
+  sameFields(a.work, b.work) &&
+  sameFields(a.account, b.account) &&
+  sameFields(a.facts, b.facts) &&
+  sameFields(a.prose, b.prose) &&
+  sameList(a.passages, b.passages) &&
+  sameList(a.relations, b.relations);
+const sameDisagreement = (a: ReadingDisagreement, b: ReadingDisagreement) =>
+  a.criterion === b.criterion &&
+  sameList(a.questions, b.questions, (a, b) => a.id === b.id && sameList(a.holders, b.holders)) &&
+  sameList(a.answers, b.answers, (a, b) => a.slipId === b.slipId && a.entryId === b.entryId);
+
+/** Whether two registers project the same rows, so a recomputation that changed nothing disturbs nothing. */
+export function sameRegister(a: ReadingRegister, b: ReadingRegister): boolean {
+  return (
+    a === b ||
+    (a.sectionId === b.sectionId &&
+      sameList(a.opening, b.opening) &&
+      sameList(a.remaining, b.remaining) &&
+      sameList(a.slips, b.slips, sameSlip) &&
+      sameList(a.disagreements, b.disagreements, sameDisagreement))
+  );
+}
+
+const noReading: ReadingRegister = { opening: [], remaining: [], sectionId: null, slips: [], disagreements: [] };
+
+/** Outline shows a register only as its perspective counts, so a note without perspectives projects nothing. */
+export function outlineRegister(
+  doc: PageDocument,
+  definition: (id: string) => FieldDefinition | undefined,
+  questions: readonly PositionQuestion[],
+  revealAliases: boolean,
+  entries?: ReadonlyMap<string, FieldDefinition>,
+): ReadingRegister {
+  return isReadingSubject(doc) ? readingRegister(doc, definition, questions, revealAliases, false, entries) : noReading;
+}
+
 /**
  * Project identities only; authored text and capabilities remain in the shared document. A note's ALSO line presents
  * its aliases, so their entries stay out of the projection unless `revealAliases` asks for them, as Outline does.
+ * Read projects every row; with `rows` off only the perspectives and their disagreements are found. `entries` are the
+ * note's defined field entries when the caller already has them.
  */
 export function readingRegister(
   doc: PageDocument,
   definition: (id: string) => FieldDefinition | undefined,
   questions: readonly PositionQuestion[],
   revealAliases = false,
+  rows = true,
+  entries?: ReadonlyMap<string, FieldDefinition>,
 ): ReadingRegister {
   const fieldName = (id: string) => definition(id)?.name;
   doc.outline.version();
@@ -74,12 +122,11 @@ export function readingRegister(
       const group = disagreements.get(question.criterion) ?? [];
       group.push({ id: question.block.block.id, holders: question.holders });
       disagreements.set(question.criterion, group);
-      omitSubtree(question.block.block.id);
+      if (rows) omitSubtree(question.block.block.id);
     }
-  for (let at = 0; at < doc.outline.size(); at++) {
-    const id = doc.outline.idAt(at),
-      block = doc.block(id);
-    if (!block?.position || doc.isArchived(id)) continue;
+  for (const id of positionRows(doc)) {
+    const block = doc.block(id);
+    if (!block?.position) continue;
     const fields = positionFields(doc, id, fieldName);
     const named = (name: string) =>
       fields.filter(field => field.name.trim().toLowerCase() === name).map(({ name, entryId }) => ({ name, entryId }));
@@ -118,7 +165,7 @@ export function readingRegister(
       passages: readingPassages(doc, id, gist[0]?.value, fieldName).map(row => row.id),
       relations: positionRelations(doc, id).map(row => row.id),
     });
-    omitSubtree(id);
+    if (rows) omitSubtree(id);
   }
   let sectionId: string | null = null;
   if (slips.length) {
@@ -128,25 +175,39 @@ export function readingRegister(
       parent = doc.outline.parentOf(parent);
     }
   }
+  const groups = [...disagreements].map(([criterion, questions]): ReadingDisagreement => {
+    // Questions naming holders scope the answers to them; any unscoped question asks every holder.
+    const scope = questions.every(question => question.holders.length)
+      ? new Set(questions.flatMap(question => question.holders))
+      : null;
+    const answers = slips
+      .filter(slip => !scope || (slip.holderId !== null && scope.has(slip.holderId)))
+      .map(slip => ({ slipId: slip.id, entryId: criterionEntries.get(slip.id)?.get(criterion) ?? null }));
+    return { criterion, questions, answers };
+  });
+  if (!rows) return { opening: [], remaining: [], sectionId, slips, disagreements: groups };
+  const fieldEntries = entries ?? definedFieldEntries(doc, { get: definition });
+  const source = !!doc.root()?.source;
   const ordinary: string[] = [];
   for (let at = 0; at < doc.outline.size(); at++) {
     const id = doc.outline.idAt(at),
       block = doc.block(id);
     if (omitted.has(id) || doc.isArchived(id)) continue;
-    const name = fieldName(fieldEntryId(block?.text ?? '') ?? '');
+    const field = fieldEntries.get(id),
+      name = field?.name;
     if (
-      doc.root()?.source &&
+      source &&
       doc.outline.parentOf(id) === doc.pageId &&
       isCatalogueField(name ?? matchFieldEntry(block?.text ?? '')?.name ?? '')
     ) {
       omitSubtree(id);
       continue;
     }
-    if (!revealAliases && aliasesInHeader(doc, id, name)) {
+    if (!revealAliases && name !== undefined && aliasesInHeader(doc, id, name)) {
       omitSubtree(id);
       continue;
     }
-    if (fieldRole(definition(fieldEntryId(block?.text ?? '') ?? '')) === 'standfirst') continue;
+    if (fieldRole(field) === 'standfirst') continue;
     if (block?.heading && doc.outline.children(id).length) {
       const end = doc.outline.subtreeEnd(at);
       let content = false;
@@ -159,22 +220,12 @@ export function readingRegister(
     }
     ordinary.push(id);
   }
-  const ordered = fieldBedRows(doc, ordinary, { get: definition }, doc.pageId);
+  const ordered = fieldBedRows(doc, ordinary, fieldEntries, doc.pageId, true);
   const boundary = sectionId
     ? ordered.indexOf(sectionId)
     : slips.length
       ? ordered.findIndex(id => doc.outline.indexOf(id) > doc.outline.indexOf(slips[0]!.id))
       : -1;
-  const groups = [...disagreements].map(([criterion, questions]): ReadingDisagreement => {
-    // Questions naming holders scope the answers to them; any unscoped question asks every holder.
-    const scope = questions.every(question => question.holders.length)
-      ? new Set(questions.flatMap(question => question.holders))
-      : null;
-    const answers = slips
-      .filter(slip => !scope || (slip.holderId !== null && scope.has(slip.holderId)))
-      .map(slip => ({ slipId: slip.id, entryId: criterionEntries.get(slip.id)?.get(criterion) ?? null }));
-    return { criterion, questions, answers };
-  });
   return {
     opening: boundary < 0 ? ordered : ordered.slice(0, boundary),
     remaining: boundary < 0 ? [] : ordered.slice(boundary).filter(id => id !== sectionId),
@@ -228,29 +279,30 @@ export function readingCounts(slips: readonly ReadingSlip[]): string {
 
 /** Perspectives on this page filed under it, as opposed to under a question or another subject. */
 export function localPositionCount(doc: PageDocument): number {
-  doc.archivedVersion();
   let count = 0;
-  (doc.outline as OutlineIndex).each(0, doc.outline.size(), row => {
-    if (!doc.isArchived(row.id) && doc.block(row.id)?.position?.subject_id === doc.pageId) count++;
-  });
+  for (const id of positionRows(doc)) if (doc.block(id)?.position?.subject_id === doc.pageId) count++;
   return count;
 }
 
 /** The same authored subjects decide the default projection and whether its reading controls apply. */
 export function isReadingSubject(doc: PageDocument): boolean {
   if (doc.root()?.kind !== 'page') return false;
-  doc.outline.version();
-  doc.archivedVersion();
   if (doc.root()?.question) return true;
-  for (let at = 0; at < doc.outline.size(); at++) {
-    const id = doc.outline.idAt(at),
-      position = doc.block(id)?.position;
-    if (
-      position &&
-      !doc.isArchived(id) &&
-      (position.subject_id === doc.pageId || doc.block(position.subject_id)?.question)
-    )
-      return true;
+  for (const id of positionRows(doc)) {
+    const subject = doc.block(id)?.position?.subject_id;
+    if (subject && (subject === doc.pageId || doc.block(subject)?.question)) return true;
   }
   return false;
+}
+
+/**
+ * The page's perspectives in outline order, read from the few rows the document lists (`citingRows`) rather than by
+ * scanning every row; archived ones only when asked for.
+ */
+export function positionRows(doc: PageDocument, archived = false): string[] {
+  if (!archived) doc.archivedVersion();
+  const rows: string[] = [];
+  for (const row of doc.citingRows())
+    if (row.subject !== null && (archived || !doc.isArchived(row.id))) rows.push(row.id);
+  return rows;
 }

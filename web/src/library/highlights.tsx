@@ -1,6 +1,5 @@
 import { For, Show, createSignal, onCleanup } from 'solid-js';
 import type { Component } from 'solid-js';
-import type { ApiClient } from '../api/client';
 import type { Citation, HighlightRow, TocEntry } from '../api/types';
 import type { WorkshopClient, PageDocument } from '../document/contract';
 import type { OpenTarget } from '../core/contract';
@@ -29,16 +28,6 @@ export interface HighlightMenu {
 }
 
 export type HighlightSection = TocEntry & { ordinal: number };
-
-/** Resolve chapter boundaries in the citation's snapshot, not the newest version. */
-export async function highlightSections(
-  api: ApiClient,
-  snapshotId: string,
-  signal?: AbortSignal,
-): Promise<HighlightSection[]> {
-  const { toc } = await api.passages(snapshotId, 0, 1, signal);
-  return toc.filter((entry): entry is HighlightSection => entry.ordinal !== null).sort((a, b) => a.ordinal - b.ordinal);
-}
 
 /**
  * Keep edited documents alive with the surface so their undo history survives the menu. A surface that can write a

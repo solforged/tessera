@@ -61,6 +61,9 @@ export interface OutlineDocumentSlice {
   /** Template fields of the types named by `typeKeys`, first type first. */
   templateFor: (keys: readonly string[]) => string[];
   requiredFor: (keys: readonly string[]) => ReadonlySet<string>;
+  /** Whether any type has a template, and whether a type named by `keys` does; blocks of other types get no template. */
+  anyTemplate: () => boolean;
+  hasTemplate: (keys: readonly string[]) => boolean;
   fieldConversion: FieldEntryConversion;
   sourceResets: (entryId?: string) => MenuItem[];
   sourceDetails: Accessor<{ fields: Map<string, string>; chapters: Map<string, string> }>;

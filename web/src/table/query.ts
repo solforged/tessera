@@ -123,6 +123,56 @@ export function refreshedQuery(current: Query, previous: Query | undefined, next
   return (!previous || queriesEqual(current, previous)) && !queriesEqual(current, next) ? next : undefined;
 }
 
+/** Live typing asks for rows only after this pause. */
+export const queryPause = 150;
+/** Rows a query asks for when it sets no limit. */
+export const defaultPageSize = 500;
+
+/**
+ * What the service answers. Column widths and order, the purpose line, collapsed groups, the layout and remembered
+ * field names change how rows are drawn, never which rows come back.
+ */
+function requestKey(query: Query): string {
+  return JSON.stringify([
+    query.source ?? 'notes',
+    query.type ?? null,
+    query.note_kind ?? null,
+    query.text ?? null,
+    query.filters.map(filter => [filter.field, filter.op, filter.value ?? null, !!filter.or_empty]),
+    query.sort.map(key => [key.by, key.field ?? null, key.direction]),
+    query.limit ?? null,
+    query.offset ?? 0,
+    query.links ?? [],
+    query.from ?? [],
+    query.cites ?? [],
+    query.note_view ? [query.note_view.layout, query.note_view.grouping] : null,
+    query.columns ? query.columns.map(column => column.key).sort() : null,
+    query.group?.key ?? null,
+    query.card ? [...query.card].sort() : null,
+    query.desk ? [requestKey(query.desk.positions), requestKey(query.desk.sources)] : null,
+  ]);
+}
+
+/** Asking again for the same request returns the same rows. */
+export function sameRequest(left: Query, right: Query): boolean {
+  return requestKey(left) === requestKey(right);
+}
+
+/** Rows listed for one source, tag or kind never stand under another's headings; filters and search only narrow them. */
+export function sameListing(left: Query, right: Query): boolean {
+  return (
+    (left.source ?? 'notes') === (right.source ?? 'notes') &&
+    (left.type ?? null) === (right.type ?? null) &&
+    (left.note_kind ?? null) === (right.note_kind ?? null) &&
+    (left.note_view?.layout ?? null) === (right.note_view?.layout ?? null)
+  );
+}
+
+/** Refreshing the request on screen reloads every page already loaded; any other request starts at its first page. */
+export function refreshLimit(query: Query, loaded: number): number | null {
+  return loaded > (query.limit ?? defaultPageSize) ? loaded : query.limit;
+}
+
 /** Definition identities used by a recipe, excluding built-in attributes and group values. */
 export function queryFieldIds(query: Query): string[] {
   return [

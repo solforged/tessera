@@ -76,6 +76,9 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
   let scrollStable = 0;
   let previousScrollHeight = -1;
   let slideRemoval = false;
+  // A section jump waits for its first frame, then holds its row at the section line while rows are measured.
+  let jump: (() => string | undefined) | null = null;
+  let jumping = false;
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     get enabled() {
@@ -161,13 +164,22 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
         viewportTop + 25;
       // Reveal when the title leaves; retain the navigator until it returns 24px into view.
       setScrolledAway(previous => (previous ? titleBottom <= viewportTop + 24 : titleBottom < viewportTop));
-      const top = viewportTop + (navigator?.offsetHeight ?? 0);
-      const rows = [...list.querySelectorAll<HTMLElement>('[data-block-id]')]
-        .map(row => ({ row, rect: row.getBoundingClientRect() }))
-        .filter(({ rect }) => rect.top <= top);
-      const row =
-        rows.find(({ rect }) => rect.bottom > top)?.row ?? rows.sort((a, b) => b.rect.top - a.rect.top)[0]?.row;
-      let id = row?.dataset.blockId;
+      const clearance = navigator?.offsetHeight ?? 0;
+      let id: string | undefined;
+      if (options.reading()) {
+        const top = viewportTop + clearance;
+        const rows = [...list.querySelectorAll<HTMLElement>('[data-block-id]')]
+          .map(row => ({ row, rect: row.getBoundingClientRect() }))
+          .filter(({ rect }) => rect.top <= top);
+        const row =
+          rows.find(({ rect }) => rect.bottom > top)?.row ?? rows.sort((a, b) => b.rect.top - a.rect.top)[0]?.row;
+        id = row?.dataset.blockId;
+      } else {
+        // Windowed rows have known offsets, so a scroll event reads no row rectangle.
+        const line = scroll.scrollTop + clearance;
+        const item = virtualizer.getVirtualItemForOffset(line);
+        id = item && item.start <= line ? String(item.key) : undefined;
+      }
       let holder: string | undefined, section: string | undefined;
       while (id && id !== options.pageId) {
         const block = options.doc.block(id);
@@ -194,10 +206,36 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
   function cancelScroll() {
     cancelAnimationFrame(anchorFrame);
     anchorFrame = 0;
+    jump = null;
+    jumping = false;
     setScrollAnchor(null);
     scrollReveal = null;
     previousScrollHeight = -1;
     setListHeight(virtualizer.getTotalSize());
+  }
+
+  /** Holds the row `resolve` names just under the section line until its position settles. */
+  function jumpTo(resolve: () => string | undefined) {
+    jump = resolve;
+    // A caret reveal still waiting would pull the pane back from the target.
+    scrollReveal = null;
+    scheduleScroll();
+  }
+
+  /** A reader's input retakes the pane from a jump that is still being measured into place. */
+  function cancelJump() {
+    if (jump || jumping) cancelScroll();
+  }
+
+  function startJump() {
+    const id = jump!();
+    jump = null;
+    if (!id || (!options.indices().has(id) && !(options.reading() && options.readingAnchor(id)))) return;
+    // The pinned row's first measurement must not re-anchor the pane on whatever sits at the top now.
+    scrollingFrame = true;
+    setScrollAnchor({ id, offset: navigator?.offsetHeight ?? 0 });
+    scrollingFrame = false;
+    jumping = true;
   }
 
   function measureRows() {
@@ -232,6 +270,7 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
     anchorFrame = 0;
     const scroll = options.scroll();
     if (options.disposed() || !scroll) return;
+    if (jump) startJump();
     const before = scroll.scrollTop;
     measureRows();
     const bounds = scroll.getBoundingClientRect();
@@ -275,8 +314,9 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
       const clamped = before - scroll.scrollTop;
       if (clamped > 1) slideContent(-clamped);
     }
-    // Reveal wins. Later measurements retain this resulting position, not the pre-reveal anchor offset.
-    if (row && anchor) {
+    // Reveal wins. Later measurements retain this resulting position, not the pre-reveal anchor offset. A jump keeps its
+    // requested offset: a pane that cannot reach it yet may reach it once the rows beneath are measured.
+    if (row && anchor && (!jumping || target)) {
       const position = row.getBoundingClientRect().top - bounds.top;
       if (Math.abs(position - anchor.offset) > 0.5) setScrollAnchor({ id: anchor.id, offset: position });
     }
@@ -291,8 +331,10 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
         highlightReading(pendingOutlineReveal);
         pendingOutlineReveal = undefined;
       }
+      const finished = jumping;
       cancelScroll();
       options.scheduleReport();
+      if (finished) scrolled();
     }
   }
 
@@ -509,9 +551,6 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
     virtualizer,
     virtualItems,
     listHeight,
-    get navigatorHeight() {
-      return navigator?.offsetHeight ?? 0;
-    },
     bindNavigator(element: HTMLDivElement) {
       navigator = element;
     },
@@ -536,6 +575,8 @@ export function createOutlineViewport(options: OutlineViewportOptions) {
     scrolled,
     scheduleScroll,
     cancelScroll,
+    jumpTo,
+    cancelJump,
     settleScroll,
     restoreAnchor,
     restoreInitialAnchor,

@@ -15,11 +15,14 @@ import {
   queriesEqual,
   queryFieldIds,
   refreshedQuery,
+  refreshLimit,
   remapQueryField,
   removeFilter,
   removeQueryField,
   pageTableTarget,
   removeSort,
+  sameListing,
+  sameRequest,
   sortLabel,
   typeQuery,
   untouchedQuery,
@@ -295,6 +298,70 @@ describe('query edits', () => {
     expect(removed.note_view?.grouping).toBe('letter');
     expect(removed.source).toBe('notes');
     expect(removed.purpose).toBe('Keep me.');
+  });
+});
+describe('table query lifecycle', () => {
+  const tasks = { ...typeQuery(null), source: 'tasks' as const };
+  test('presentation never asks the service again; anything that changes the rows does', () => {
+    const base = {
+      ...tasks,
+      columns: [{ key: '@title', width: 240 }, { key: '@status' }, { key: '@project' }],
+      group: { key: '@status', collapsed: [] as string[] },
+    };
+    for (const drawn of [
+      { columns: [{ key: '@project', width: 90 }, { key: '@title' }, { key: '@status' }] },
+      { group: { key: '@status', collapsed: ['open'] } },
+      { purpose: 'Triage.' },
+      { layout: 'register' as const },
+      { field_names: { gone: 'Gone' } },
+    ])
+      expect(sameRequest(base, { ...base, ...drawn })).toBe(true);
+    for (const asked of [
+      { source: 'questions' as const },
+      { type: 'tag' },
+      { note_kind: 'person' },
+      { text: 'draft' },
+      { limit: 20 },
+      { offset: 500 },
+      { filters: [{ field: '@status', op: 'is' as const, value: 'open' }] },
+      { sort: [{ by: 'title' as const, field: null, direction: 'asc' as const }] },
+      { columns: [{ key: '@title' }, { key: '@status' }] },
+      { group: { key: '@project', collapsed: [] } },
+      { links: ['page'] },
+      { note_view: { layout: 'table' as const, grouping: 'letter' } },
+    ])
+      expect(sameRequest(base, { ...base, ...asked })).toBe(false);
+    expect(sameRequest({ ...base, source: undefined }, { ...base, source: 'notes' as const })).toBe(true);
+  });
+  test('rows stand only under the listing they answer, however a query narrows it', () => {
+    expect(sameListing(tasks, { ...tasks, source: 'questions' })).toBe(false);
+    expect(sameListing(tasks, { ...tasks, source: undefined })).toBe(false);
+    expect(sameListing({ ...tasks, source: undefined }, typeQuery(null))).toBe(true);
+    expect(
+      sameListing(tasks, {
+        ...tasks,
+        text: 'draft',
+        filters: [{ field: '@status', op: 'is', value: 'open' }],
+        sort: [{ by: 'title', field: null, direction: 'asc' }],
+        group: { key: '@status', collapsed: [] },
+      }),
+    ).toBe(true);
+    expect(sameListing(typeQuery('people'), typeQuery('places'))).toBe(false);
+    expect(sameListing(typeQuery('people'), { ...typeQuery('people'), note_kind: 'person' })).toBe(false);
+    const table = {
+      ...typeQuery(null),
+      note_kind: 'person',
+      note_view: { layout: 'table' as const, grouping: 'letter' },
+    };
+    expect(sameListing(table, { ...table, note_view: { layout: 'table', grouping: 'field:role' } })).toBe(true);
+    expect(sameListing(table, { ...table, note_view: undefined })).toBe(false);
+  });
+  test('a refresh keeps the pages already loaded; a new request starts at the first', () => {
+    expect(refreshLimit(tasks, 0)).toBeNull();
+    expect(refreshLimit(tasks, 500)).toBeNull();
+    expect(refreshLimit(tasks, 1000)).toBe(1000);
+    expect(refreshLimit({ ...tasks, limit: 20 }, 20)).toBe(20);
+    expect(refreshLimit({ ...tasks, limit: 20 }, 40)).toBe(40);
   });
 });
 describe('field entry input rule', () => {

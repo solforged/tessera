@@ -149,7 +149,7 @@ function TableContent(props: TablePaneProps) {
   let region!: HTMLDivElement;
   let register!: HTMLDivElement;
   let scroll!: HTMLDivElement;
-  let grid!: HTMLTableElement;
+  let grid: HTMLTableElement | undefined;
   const documents = new Map<string, PageDocument>();
   const history: TableEdit[] = [];
   const undone: typeof history = [];
@@ -174,7 +174,7 @@ function TableContent(props: TablePaneProps) {
       `tr[data-block-id="${rowId}"]:not([hidden]) ${fieldId ? `[data-field-id="${fieldId}"]` : '.table-title-column.table-cell'}`,
     );
     if (takeFocus) cell?.focus({ preventScroll: true });
-    if (cell && grid.offsetWidth) {
+    if (cell && grid?.offsetWidth) {
       const bounds = cell.getBoundingClientRect();
       const frame = scroll.getBoundingClientRect();
       const header = grid.tHead!.rows[0]!.cells[0]!.getBoundingClientRect();
@@ -234,7 +234,7 @@ function TableContent(props: TablePaneProps) {
     viewScroll: () => ({ scroll: props.view.scroll, horizontalScroll: props.view.horizontalScroll }),
     scroll: () => scroll,
     scrollHost,
-    showResult: next => {
+    showResult: apply => {
       const active = document.activeElement;
       const cell = active?.closest<HTMLElement>('.table-cell');
       const rowId = cell?.closest<HTMLElement>('tr')?.dataset.blockId;
@@ -244,7 +244,7 @@ function TableContent(props: TablePaneProps) {
         queryState.result() && queryState.result()!.rows.length <= 300
           ? Array.from(region.querySelectorAll<HTMLElement>('tbody tr[data-block-id]:not([hidden])'))
           : [];
-      glide(moving, () => queryState.setResult(next));
+      glide(moving, apply);
       if (restore && rowId) focusCell(rowId, fieldId, document.activeElement !== active);
     },
     setError,
@@ -259,6 +259,7 @@ function TableContent(props: TablePaneProps) {
     search,
     setSearch,
     scheduleSearch,
+    commitSearch,
     clearSearchTimer,
     result,
     definitions,
@@ -327,6 +328,7 @@ function TableContent(props: TablePaneProps) {
     setHiddenFields,
     titleWidth,
     setTitleWidth,
+    titleOnly,
     visibleColumns,
     showRefs,
     recipeColumns,
@@ -373,14 +375,15 @@ function TableContent(props: TablePaneProps) {
       sourceField: sourceField(),
       fieldById,
     });
-  const updateQuery = (next: Query) => {
+  // `live` marks words still being typed, the one change that waits for the next keystroke before asking for rows.
+  const updateQuery = (next: Query, live = false) => {
     const value = retainFieldNames(next.columns || !initialColumns() ? next : { ...next, columns: recipeColumns() });
     const columns = value.columns?.filter(column => column.key !== '@title').map(column => column.key);
     const previous = visibleColumns();
     const resetScroll =
       value.source !== query().source ||
       (!!columns && (columns.length !== previous.length || columns.some((id, index) => id !== previous[index])));
-    setQuery(copyQuery(value));
+    setQuery(copyQuery(value), live);
     if (value.layout !== 'table') setEdge({ hidden: 0, height: 0 });
     reportView(value);
     if (resetScroll && scroll) {
@@ -1258,9 +1261,9 @@ function TableContent(props: TablePaneProps) {
       />
     </Show>
   );
-  const renderTitle = (row: QueryRow, phone = false) => (
+  const renderTitle = (row: QueryRow) => (
     <Show
-      when={phone === narrow() && renaming()?.row.block.block.id === row.block.block.id}
+      when={renaming()?.row.block.block.id === row.block.block.id}
       fallback={
         <TableCellText>
           {expanded => (
@@ -1303,7 +1306,7 @@ function TableContent(props: TablePaneProps) {
           }
         }}
         onBlur={() => {
-          void commitTitle();
+          if (!swapping) void commitTitle();
         }}
       />
     </Show>
@@ -1369,7 +1372,7 @@ function TableContent(props: TablePaneProps) {
       changed={changed()}
       purposeShown={purposeShown()}
       purpose={query().purpose ?? ''}
-      gaps={gaps.latest}
+      gaps={gaps()}
       definedFieldName={definedFieldName}
       onShowMissing={showMissing}
       onPurposeChange={purpose => updateQuery({ ...query(), purpose })}
@@ -1460,6 +1463,7 @@ function TableContent(props: TablePaneProps) {
       chips={queryChips()}
       onUpdateQuery={updateQuery}
       onSearch={scheduleSearch}
+      onSearchCommit={commitSearch}
       onSourceMenu={sourceMenu}
       onShowFilter={anchor => showFilter(anchor)}
       onSortMenu={sortMenu}
@@ -1470,6 +1474,41 @@ function TableContent(props: TablePaneProps) {
       onSaveView={anchor => setPopup({ kind: 'name', anchor, action: 'save' })}
     />
   );
+  // Only one layout is mounted, so the grid joins this observer as it mounts (see gridRef) and leaves as it goes.
+  const edgeResize = new ResizeObserver(measureEdge);
+  onCleanup(() => edgeResize.disconnect());
+  /** Held while rows are rebuilt in the other layout, so the removal's blur does not end a title edit. */
+  let swapping = false;
+  /** Crossing the card width rebuilds every row in the other layout. Focus, or else the first row in view, follows to its twin. */
+  const swapLayout = (cards: boolean) => {
+    const active = document.activeElement;
+    // Another pane's table may hold focus in a split; only this pane's is carried over.
+    const held =
+      active instanceof HTMLElement && region.contains(active) && active.closest('.table-grid, .table-cards')
+        ? active
+        : null;
+    const frame = scrollHost().getBoundingClientRect();
+    // Rows run top to bottom: the first one ending below the frame's top is the one in view, or nothing is.
+    const list = region.querySelector('.table-grid tbody, .table-cards');
+    let seen: Element | null = null;
+    for (let row = list?.firstElementChild; row; row = row.nextElementSibling) {
+      const bounds = row.hasAttribute('data-block-id') ? row.getBoundingClientRect() : undefined;
+      if (bounds?.height && bounds.bottom > frame.top) {
+        if (bounds.top < frame.bottom) seen = row;
+        break;
+      }
+    }
+    const rowId = (held ?? seen)?.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
+    const fieldId = held?.closest<HTMLElement>('[data-field-id]')?.dataset.fieldId ?? null;
+    // A card has no inline editor: the cell edit commits first, before its removal can raise the blur.
+    if (cards && editing()) void commitEdit(false);
+    swapping = true;
+    setNarrow(cards);
+    swapping = false;
+    if (rowId) focusCell(rowId, cards ? null : fieldId, !!held && !renaming());
+    else if (held) region.focus({ preventScroll: true });
+    measureEdge();
+  };
   onMount(() => {
     if (props.active) region.focus({ preventScroll: true });
     const coarse = window.matchMedia(coarseQuery);
@@ -1478,7 +1517,8 @@ function TableContent(props: TablePaneProps) {
       const style = getComputedStyle(region);
       const contentWidth =
         region.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      setNarrow(coarse.matches && contentWidth < 600);
+      const cards = coarse.matches && contentWidth < 600;
+      if (cards !== narrow()) swapLayout(cards);
       setDockBounds({ left: bounds.left, width: bounds.width });
     };
     const paneResize = new ResizeObserver(measurePane);
@@ -1489,10 +1529,7 @@ function TableContent(props: TablePaneProps) {
       paneResize.disconnect();
       coarse.removeEventListener('change', measurePane);
     });
-    const resize = new ResizeObserver(measureEdge);
-    resize.observe(scroll);
-    if (grid) resize.observe(grid);
-    onCleanup(() => resize.disconnect());
+    edgeResize.observe(scroll);
   });
   /** The editors a table's controls open; on a phone, while its options sheet is up, they open inside the sheet. */
   const popups = () => (
@@ -1680,6 +1717,7 @@ function TableContent(props: TablePaneProps) {
               sourceField={sourceField()}
               showRefs={showRefs()}
               titleWidth={titleWidth()}
+              titleOnly={titleOnly()}
               onSetTitleWidth={setTitleWidth}
               recipeColumns={recipeColumns}
               onShowField={showField}
@@ -1730,6 +1768,7 @@ function TableContent(props: TablePaneProps) {
     <div
       ref={region}
       class="table-pane"
+      classList={{ 'table-title-only': titleOnly() }}
       style={{
         '--table-title-width': `${titleWidth()}px`,
         '--table-width': `calc(${titleWidth()}px + ${visibleColumns().map(columnWidth).join(' + ') || '0px'} + ${showRefs() ? 'var(--table-refs-width)' : '0px'})`,
@@ -1851,7 +1890,7 @@ function TableContent(props: TablePaneProps) {
                   </Button>
                 </Show>
               </Show>
-              <RequiredGaps gaps={gaps.latest} name={definedFieldName} onShow={showMissing} />
+              <RequiredGaps gaps={gaps()} name={definedFieldName} onShow={showMissing} />
             </div>
             <Show when={rowKind()}>
               {kind => (
@@ -1909,8 +1948,12 @@ function TableContent(props: TablePaneProps) {
                 placeholder={`Find in ${title() || 'notes'}…`}
                 value={query().text ?? ''}
                 onInput={event => {
-                  setSearch(event.currentTarget.value);
-                  updateQuery({ ...query(), text: event.currentTarget.value.trim() || null, offset: 0 });
+                  const value = event.currentTarget.value;
+                  setSearch(value);
+                  updateQuery({ ...query(), text: value.trim() || null, offset: 0 }, !!value.trim());
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.isComposing) updateQuery({ ...query(), offset: 0 });
                 }}
               />
             </label>
@@ -1966,8 +2009,14 @@ function TableContent(props: TablePaneProps) {
               table={() => (
                 <TableGrid
                   neighbour={props.neighbour}
+                  cards={narrow()}
                   gridRef={element => {
                     grid = element;
+                    edgeResize.observe(element);
+                    onCleanup(() => {
+                      edgeResize.unobserve(element);
+                      if (grid === element) grid = undefined;
+                    });
                   }}
                   rows={groupedRows()}
                   columns={visibleColumns()}

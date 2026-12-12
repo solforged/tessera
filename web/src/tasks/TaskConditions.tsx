@@ -35,7 +35,8 @@ interface TaskConditionsProps {
   limitInput: string;
   onRecentInput(value: string): void;
   onLimitInput(value: string): void;
-  onChange(query: TaskQuery): void;
+  /** `typed` marks an edit made by typing, which the pane waits out. Picks, Clear and every other change are final. */
+  onChange(query: TaskQuery, typed?: boolean): void;
 }
 
 type ConditionKind =
@@ -112,13 +113,13 @@ export function TaskConditions(props: TaskConditionsProps) {
       .filter(block => block.kind === 'page' && !block.archived && block.text.toLocaleLowerCase().includes(needle()))
       .map(block => ({ id: block.id, name: block.text })),
   ]);
-  const update = (query: TaskQuery) => {
-    if (!props.disabled) props.onChange(query);
+  const update = (query: TaskQuery, typed = false) => {
+    if (!props.disabled) props.onChange(query, typed);
   };
-  const updateFilter = (patch: Partial<TaskFilter>) =>
-    update({ ...props.query, filter: { ...props.query.filter, ...patch } });
-  const updateSource = (value: Query) =>
-    update({ ...props.query, source: value.type || value.text?.trim() || value.filters.length ? value : null });
+  const updateFilter = (patch: Partial<TaskFilter>, typed = false) =>
+    update({ ...props.query, filter: { ...props.query.filter, ...patch } }, typed);
+  const updateSource = (value: Query, typed = false) =>
+    update({ ...props.query, source: value.type || value.text?.trim() || value.filters.length ? value : null }, typed);
   const open = (next: ConditionPopup) => {
     if (props.disabled) return;
     // Replacement popups retain a connected focus target, not the retired picker input.
@@ -129,13 +130,13 @@ export function TaskConditions(props: TaskConditionsProps) {
   const recentInput = (text: string) => {
     props.onRecentInput(text);
     const value = Number(text);
-    if (Number.isInteger(value) && value >= 1 && value <= 3660) updateFilter({ recent_days: value });
+    if (Number.isInteger(value) && value >= 1 && value <= 3660) updateFilter({ recent_days: value }, true);
   };
-  const limitInput = (text: string) => {
+  const limitInput = (text: string, typed = false) => {
     props.onLimitInput(text);
     const value = Number(text);
     if (!text || (Number.isInteger(value) && value >= 1 && value <= 2000))
-      update({ ...props.query, limit: text ? value : null });
+      update({ ...props.query, limit: text ? value : null }, typed);
   };
   let addButton!: HTMLButtonElement;
 
@@ -472,7 +473,7 @@ export function TaskConditions(props: TaskConditionsProps) {
                       placeholder="Default"
                       disabled={props.disabled}
                       value={props.limitInput}
-                      onInput={event => limitInput(event.currentTarget.value)}
+                      onInput={event => limitInput(event.currentTarget.value, true)}
                     />
                   </label>
                 ) : (
@@ -485,7 +486,7 @@ export function TaskConditions(props: TaskConditionsProps) {
                       placeholder="Search source text"
                       value={source().text ?? ''}
                       disabled={props.disabled}
-                      onInput={event => updateSource({ ...source(), text: event.currentTarget.value || null })}
+                      onInput={event => updateSource({ ...source(), text: event.currentTarget.value || null }, true)}
                     />
                   </label>
                 )}

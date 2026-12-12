@@ -1691,6 +1691,14 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+  /* A section name can run to thousands of characters: each row of the sections menu stays one ellipsized line. */
+  .outline-menu[aria-label="Sections and perspectives"] .menu-label {
+    min-width: 0;
+    max-width: calc(var(--measure) / 2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   /* Colour filters keep individual touch targets and real highlight hues. Their buttons' padding counts toward the interval before the grouping control, whose own padding hangs past the column so its chevron meets the paragraph numbers' edge. */
   .outline-source-highlight-toolbar {
     grid-column: 1 / -1;

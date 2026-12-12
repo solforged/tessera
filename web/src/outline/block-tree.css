@@ -15,6 +15,16 @@
   .block-tree-row.context {
     color: var(--faint);
   }
+  /* Rows a bounded preview leaves out between two it shows. */
+  .block-tree-row.gap {
+    color: var(--faint);
+  }
+  .block-tree-row.gap::before {
+    content: "\22ef";
+    flex: none;
+    width: var(--space-16);
+    text-align: center;
+  }
   .block-tree-row.prose + .block-tree-row.prose {
     margin-top: var(--space-8);
   }

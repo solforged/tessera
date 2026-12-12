@@ -20,6 +20,7 @@ import type { Caret } from '../core/contract';
 import { titleKey } from '../model/title-key';
 import { defaultTodayTemplate, parseTodayTemplate, todayTemplateKey } from '../model/today-template';
 import type { TodayTemplate } from '../model/today-template';
+import { sameData } from '../ui/loading';
 import type {
   BlockClipboard,
   CaptureIntent,
@@ -2467,7 +2468,9 @@ export class Workshop implements WorkshopClient, DocumentHost {
   }
   async refreshSettings() {
     const value = await this.api.settings();
-    if (!this.closed) this.settingsSignal[1](value);
+    // Most reads return what this window already has. Publishing a fresh copy would rerun everything that reads the
+    // settings or the date, such as the sidebar's counts on every click of Today. A new day or changed setting differs.
+    if (!this.closed && !sameData(this.settings(), value)) this.settingsSignal[1](value);
   }
   todayDate() {
     const current = this.settings();

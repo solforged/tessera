@@ -227,7 +227,7 @@ export function TablePhoneFind(props: {
   chips: JSX.Element;
   onOpenQuerySheet(anchor: HTMLElement): void;
   onSearch(text: string): void;
-  onUpdateQuery(next: Query): void;
+  onUpdateQuery(next: Query, live?: boolean): void;
 }) {
   const control = (
     <Button
@@ -253,7 +253,10 @@ export function TablePhoneFind(props: {
             onInput={event => {
               const value = event.currentTarget.value;
               props.onSearch(value);
-              props.onUpdateQuery({ ...props.query, text: value.trim() || null, offset: 0 });
+              props.onUpdateQuery({ ...props.query, text: value.trim() || null, offset: 0 }, !!value.trim());
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.isComposing) props.onUpdateQuery({ ...props.query, offset: 0 });
             }}
           >
             {control}
@@ -375,8 +378,10 @@ export function TableQueryToolbar(props: {
   fieldName: (id: string) => string;
   workshop: WorkshopClient;
   chips: JSX.Element;
-  onUpdateQuery(next: Query): void;
+  onUpdateQuery(next: Query, live?: boolean): void;
   onSearch(text: string): void;
+  /** Enter commits the words typed so far without waiting out their pause. */
+  onSearchCommit?(): void;
   onSourceMenu(anchor: HTMLElement): void;
   onShowFilter(anchor: HTMLElement): void;
   onSortMenu(anchor: HTMLElement): void;
@@ -450,6 +455,9 @@ export function TableQueryToolbar(props: {
               aria-label="Search rows"
               value={props.search}
               onInput={event => props.onSearch(event.currentTarget.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.isComposing) props.onSearchCommit?.();
+              }}
             />
             <div class="table-query-controls">{controls()}</div>
           </div>
@@ -476,6 +484,7 @@ export function TableColumnsPopup(props: {
   sourceField: FieldDefinition | undefined;
   showRefs: boolean;
   titleWidth: number;
+  titleOnly: boolean;
   onSetTitleWidth(width: number): void;
   recipeColumns: () => { key: string; width?: number }[];
   onShowField(id: string, visible: boolean): void;
@@ -548,25 +557,27 @@ export function TableColumnsPopup(props: {
             </label>
           )}
         </Show>
-        <label class="table-width-control" for={`table-title-width-${props.pane}`}>
-          <span>
-            Title width <output>{props.titleWidth} px</output>
-          </span>
-          <input
-            id={`table-title-width-${props.pane}`}
-            type="range"
-            min={titleWidthLimits.min}
-            max={titleWidthLimits.max}
-            value={props.titleWidth}
-            onInput={event => {
-              const width = clampTitleWidth(event.currentTarget.valueAsNumber);
-              props.onSetTitleWidth(width);
-              const columns = props.recipeColumns();
-              columns.find(column => column.key === '@title')!.width = width;
-              props.onUpdateQuery({ ...props.query, columns });
-            }}
-          />
-        </label>
+        <Show when={!props.titleOnly}>
+          <label class="table-width-control" for={`table-title-width-${props.pane}`}>
+            <span>
+              Title width <output>{props.titleWidth} px</output>
+            </span>
+            <input
+              id={`table-title-width-${props.pane}`}
+              type="range"
+              min={titleWidthLimits.min}
+              max={titleWidthLimits.max}
+              value={props.titleWidth}
+              onInput={event => {
+                const width = clampTitleWidth(event.currentTarget.valueAsNumber);
+                props.onSetTitleWidth(width);
+                const columns = props.recipeColumns();
+                columns.find(column => column.key === '@title')!.width = width;
+                props.onUpdateQuery({ ...props.query, columns });
+              }}
+            />
+          </label>
+        </Show>
       </Show>
       <Show when={props.cards}>
         <div class="table-popup-heading">Card fields</div>

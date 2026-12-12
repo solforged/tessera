@@ -1,4 +1,5 @@
 export {
+  hasCitationDetail,
   inlineTokens,
   isStableReference,
   isViewReference,

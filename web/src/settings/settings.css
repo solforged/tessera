@@ -283,11 +283,16 @@
     gap: var(--space-2);
     min-width: 0;
   }
+  /* The picker windows its rows, so every one must stand the same height: each line stays on one line. */
+  .settings-zone-text > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .settings-zone-id {
     color: var(--faint);
     font: var(--figures);
     letter-spacing: var(--tracking-apparatus);
-    overflow-wrap: anywhere;
   }
 
   /* The switch: a hairline track with a muted knob; on, the track fills gilt and the knob slides across in canvas. */

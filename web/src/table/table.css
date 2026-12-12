@@ -237,6 +237,18 @@
     font-size: var(--text-control);
     line-height: var(--line-control);
   }
+  /* A lone Title column has no neighbour to scroll past: it takes the measure the heading and controls sit on, and grows with it. */
+  .table-title-only .table-scroll {
+    --table-title-width: auto;
+    scrollbar-gutter: stable both-edges;
+  }
+  .table-title-only .type-table {
+    width: min(100%, var(--measure));
+    margin-inline: auto;
+  }
+  .table-title-only .table-resize {
+    display: none;
+  }
   .type-table th,
   .type-table td {
     padding: var(--space-4) var(--space-12);
@@ -690,7 +702,6 @@
     display: none;
   }
   .table-cards {
-    display: none;
     border-top: var(--rule-width) solid var(--line);
   }
   .table-card {
@@ -827,14 +838,12 @@
       .table-scroll {
         padding-bottom: 0;
       }
-      .table-grid,
       .table-view-status,
       .table-footer:not(.table-footer-action),
       .table-purpose:placeholder-shown {
         display: none;
       }
       .table-cards {
-        display: block;
         border-top: 0;
       }
       .table-header {
