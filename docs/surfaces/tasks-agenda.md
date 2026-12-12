@@ -584,8 +584,9 @@ facts, and its summary line adds `· N overdue`.
 
 Timed scheduled tasks sit in an hourly grid, initially scrolled to 08:00 or the
 earliest earlier task. Column dates (`Thu 22`) and hour labels are mono. Timed
-cards may take two text lines. The default hour window runs from 06:00 to 22:00
-and expands to include any task outside it. Show all hours at the right of the
+cards may take two text lines. When only one line fits, the task name takes
+precedence over the time. The hour range expands to include new work without
+cutting off hours already in view as you plan the week. Show all hours on the
 tab row opens the window from 00:00 to 24:00; its pressed state and label change
 to Hide early and late hours. Toggling keeps the visible hour in place. A live
 gilt now line and dot cross today's timed column at the current time when it

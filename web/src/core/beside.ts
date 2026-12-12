@@ -10,6 +10,29 @@ export const besideKey = mac ? '⌘' : 'Ctrl';
 /** Tooltip suffix for controls that open something. */
 export const besideHint = `${besideKey}-click opens beside`;
 
+export const besideNeedsWidth = 'Needs a wider window to open beside.';
+
+const modifierNames: Record<string, string> = { '⌃': 'Ctrl', '⌘': 'Ctrl', '⌥': 'Alt', '⇧': 'Shift' };
+const modifierOrder = ['Ctrl', 'Alt', 'Shift'];
+
+/**
+ * One key chord in the spec's notation (`⌘E`, `⌃⇧F`, `⌥⌘N`) as this keyboard names it: unchanged on Apple, `Ctrl+E`,
+ * `Ctrl+Shift+F`, `Ctrl+Alt+N` elsewhere, where ⌘ is the Ctrl the shortcut is dispatched on. Keys without a leading
+ * modifier (`Space z`, `<<`) are literal.
+ */
+export function keyLabel(chord: string): string {
+  if (mac) return chord;
+  const lead = /^[⌃⌘⌥⇧]+/.exec(chord)?.[0];
+  if (!lead) return chord;
+  const names = new Set([...lead].map(glyph => modifierNames[glyph]!));
+  return [...modifierOrder.filter(name => names.has(name)), chord.slice(lead.length)].join('+');
+}
+
+/** A command's bindings for display, alternatives separated by a slash. */
+export function keysLabel(keys: readonly string[]): string {
+  return keys.map(keyLabel).join(' / ');
+}
+
 /** Whether a click or key press asks to open beside. */
 export function opensBeside(event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'> | null | undefined): boolean {
   return !!event && (mac ? event.metaKey : event.ctrlKey);

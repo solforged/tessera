@@ -97,6 +97,28 @@ describe('query edits', () => {
     expect(removeSort(author, 1).sort).toEqual(title.sort);
     expect(initial.sort).toEqual([]);
   });
+  test('the title column and the @title field are one sort key in either order', () => {
+    const menu = { by: 'field' as const, field: '@title' };
+    const header = { by: 'title' as const, field: null };
+    const author = chooseSort(typeQuery('books'), { by: 'field', field: 'author' }, 'desc');
+    const viaMenu = chooseSort(author, menu);
+    expect(chooseSort(viaMenu, header, 'desc').sort).toEqual([
+      { by: 'field', field: 'author', direction: 'desc' },
+      { by: 'field', field: '@title', direction: 'desc' },
+    ]);
+    const viaHeader = chooseSort(author, header, 'asc');
+    expect(chooseSort(viaHeader, menu, 'desc').sort).toEqual([
+      { by: 'field', field: 'author', direction: 'desc' },
+      { by: 'title', field: null, direction: 'desc' },
+    ]);
+    expect(removeSort(chooseSort(viaMenu, header, 'desc'), 1).sort).toEqual(author.sort);
+    const contradictory = { ...author, sort: [...viaMenu.sort, { ...header, direction: 'desc' as const }] };
+    expect(chooseSort(contradictory, header, 'desc').sort).toEqual([
+      { by: 'field', field: 'author', direction: 'desc' },
+      { by: 'field', field: '@title', direction: 'desc' },
+    ]);
+    expect(removeSort(contradictory, 2).sort).toEqual(author.sort);
+  });
   test('filter edits preserve exact order and do not mutate inputs', () => {
     const filter = { field: 'author', op: 'contains' as const, value: 'Herbert' };
     const one = addFilter(typeQuery('books'), filter);

@@ -1,18 +1,14 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
 import type { FieldDetail, Reading } from '../api/types';
+import type { BlockLookup } from '../model/names';
 import type { WorkshopClient } from '../document/contract';
 import type { Interpretation, InterpretationMap } from './commands';
 import { Picker } from '../ui/Picker';
 import { Button } from '../ui/Button';
 import { kindLabels } from './kinds';
 import { instancePages } from './instances';
+import { readingLabel } from './value-reading';
 import { completeNames, plainText } from '../outline/names';
-
-export function readingLabel(reading: Reading): string {
-  if (!reading.ok) return reading.problem;
-  if (typeof reading.value !== 'object') return String(reading.value);
-  return `${reading.value.from ?? '?'} to ${reading.value.through ?? '?'}`;
-}
 
 /** The same reviewed map serves Choice and the other field kind interpretations. */
 export function ChoiceConversion(props: {
@@ -22,6 +18,7 @@ export function ChoiceConversion(props: {
   disabled?: boolean;
   onChange(mappings: InterpretationMap): void;
 }) {
+  const lookup: BlockLookup = id => props.workshop.lookup(id);
   const [picker, setPicker] = createSignal<{ anchor: HTMLElement; text: string }>();
   const [query, setQuery] = createSignal('');
   const [pages] = createResource(
@@ -69,7 +66,7 @@ export function ChoiceConversion(props: {
                       const mapping = () => props.mappings[row.text] ?? { mode: 'keep' as const };
                       return (
                         <tr>
-                          <td>{plainText(row.text, id => props.workshop.lookup(id))}</td>
+                          <td>{plainText(row.text, lookup)}</td>
                           <td class="field-apparatus">{row.values.length}</td>
                           <td>
                             <Show
@@ -80,8 +77,8 @@ export function ChoiceConversion(props: {
                                   fallback={
                                     <span classList={{ 'field-rubric': !row.reading.ok }}>
                                       {row.reading.ok
-                                        ? readingLabel(row.reading)
-                                        : `${readingLabel(row.reading)}; left as written`}
+                                        ? readingLabel(row.reading, lookup)
+                                        : `${readingLabel(row.reading, lookup)}; left as written`}
                                     </span>
                                   }
                                 >
@@ -93,7 +90,7 @@ export function ChoiceConversion(props: {
                                         : value.mode === 'create'
                                           ? `Create note: ${value.value}`
                                           : row.reading.ok
-                                            ? readingLabel(row.reading)
+                                            ? readingLabel(row.reading, lookup)
                                             : 'No unique note; left as written';
                                     })()}
                                   </span>

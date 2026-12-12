@@ -49,6 +49,7 @@ import { createSettledChanges, createSlowFlag } from '../ui/loading';
 import { TypeModeTabs } from '../ui/TypeModeTabs';
 import {
   censusNoun,
+  indexKindList,
   indexKindTarget,
   kindLabel,
   kindPlural,
@@ -232,7 +233,7 @@ export function IndexDirectory(props: IndexPaneProps) {
                             <Button
                               class="index-directory-open"
                               label={`Open ${kindLabel(kind)} ${tagOnly(kind) ? 'table' : 'list'}`}
-                              onClick={event => props.onOpen(indexKindTarget(kind), opensBeside(event))}
+                              onClick={event => props.onOpen(indexKindList(kind), opensBeside(event))}
                             >
                               Open {tagOnly(kind) ? 'table' : 'list'}
                               <Icon name="right" />
@@ -542,10 +543,27 @@ function KindIndexPane(props: IndexPaneProps) {
     if ((cover() && selecting()) || event.shiftKey) toggleSelection(note.id, event.shiftKey);
     else openNote(note, event);
   };
+  const tableOriginal = () => (props.view.viewId ? (saved()?.query ?? targetQuery) : undefined);
+  const tableDraft = createMemo(() => noteTableQuery(query(), tableOriginal()));
+  // A tag's Table also lists blocks it merely tags, which the note List never counts, so it is counted on its own.
+  const countsTable = () =>
+    !!(
+      noteMode() &&
+      typeId() &&
+      !missingFields().length &&
+      index.latest &&
+      (!props.kind || !('tagged_block_count' in props.kind) || props.kind.tagged_block_count > 0)
+    );
+  const [tableTotal] = createResource(
+    () => (countsTable() ? ([tableDraft(), changes(), version()] as const) : false),
+    async ([value]) => (await props.workshop.api.query({ ...value, offset: 0, limit: 0 })).total,
+  );
+  // Until the Table's own count arrives it shows none rather than the List's, which may be zero.
+  const tableCount = () => (missingFields().length ? undefined : countsTable() ? tableTotal.latest : count());
   const openTable = (event: MouseEvent) => {
     const viewId = props.view.viewId ?? null;
-    const original = viewId ? (saved()?.query ?? targetQuery) : undefined;
-    const draft = noteTableQuery(query(), original);
+    const original = tableOriginal();
+    const draft = tableDraft();
     props.onOpen(
       { kind: 'table', typeId: draft.type, viewId, query: original ?? draft },
       opensBeside(event),
@@ -889,7 +907,6 @@ function KindIndexPane(props: IndexPaneProps) {
             onOpen={props.onOpen}
             onNewAction={props.onNewAction}
             members={index.latest?.notes}
-            visible={!!groups().length}
           />
         </div>
         <Show when={typeId()}>
@@ -897,7 +914,7 @@ function KindIndexPane(props: IndexPaneProps) {
             <TypeModeTabs
               active="index"
               indexCount={missingFields().length ? undefined : count()}
-              tableCount={missingFields().length ? undefined : count()}
+              tableCount={tableCount()}
               fieldsCount={type()?.fields.length}
               cardsCount={type()?.card_templates}
               onCards={event => props.onOpen({ kind: 'cards', typeId: id() }, opensBeside(event))}
@@ -1375,16 +1392,29 @@ function KindIndexPane(props: IndexPaneProps) {
                   fallback={
                     <Show
                       when={index.latest?.notes.length}
-                      fallback={
-                        <EmptyKind
-                          kindKey={props.kindKey}
-                          kind={props.kind}
-                          onCreate={props.onCreate}
-                          onOpen={props.onOpen}
-                        />
-                      }
+                      fallback={<EmptyKind kindKey={props.kindKey} kind={props.kind} onOpen={props.onOpen} />}
                     >
-                      <p class="empty-state">No notes found.</p>
+                      <div class="index-empty">
+                        <p class="empty-state">No notes found.</p>
+                        <Show
+                          when={
+                            query().filters.length ||
+                            query().text ||
+                            query().links?.length ||
+                            query().from?.length ||
+                            query().cites?.length
+                          }
+                        >
+                          <Button
+                            class="bordered"
+                            onClick={() =>
+                              updateQuery({ ...query(), filters: [], text: null, links: [], from: [], cites: [] })
+                            }
+                          >
+                            Clear filters
+                          </Button>
+                        </Show>
+                      </div>
                     </Show>
                   }
                 >
@@ -1712,7 +1742,7 @@ function KindIndexPane(props: IndexPaneProps) {
 }
 
 /** An empty kind says how pages arrive in it and, for built-in kinds, starts one. */
-function EmptyKind(props: Pick<IndexPaneProps, 'kindKey' | 'kind' | 'onCreate' | 'onOpen'>) {
+function EmptyKind(props: Pick<IndexPaneProps, 'kindKey' | 'kind' | 'onOpen'>) {
   const mode = () => (props.kind ? startableKinds[props.kindKey] : undefined);
   // A type that only tags blocks has members, just none of them notes; its table lists them.
   const tagged = () =>
@@ -1722,13 +1752,13 @@ function EmptyKind(props: Pick<IndexPaneProps, 'kindKey' | 'kind' | 'onCreate' |
     const name = props.kind?.name ?? '';
     switch (mode()) {
       case 'type':
-        return `File a note under ${name} from Unfiled, or start one here.`;
+        return `File a note under ${name} from Unfiled, or start one with New.`;
       case 'task':
-        return 'Add task behavior to any note with #task, or start one here.';
+        return 'Add task behavior to any note with #task, or start one with New.';
       case 'question':
-        return 'Make a note a question from its note menu, or start one here.';
+        return 'Make a note a question from its note menu, or start one with New.';
       case 'project':
-        return 'Make a note a project from its note menu, or start one here.';
+        return 'Make a note a project from its note menu, or start one with New.';
       default:
         return undefined;
     }
@@ -1741,7 +1771,6 @@ function EmptyKind(props: Pick<IndexPaneProps, 'kindKey' | 'kind' | 'onCreate' |
           <>
             <p class="index-empty-title">{props.kind ? `No ${plural()} yet.` : 'No notes of this tag yet.'}</p>
             <Show when={hint()}>{text => <p class="index-empty-hint">{text()}</p>}</Show>
-            <NewKindAction {...props} />
           </>
         }
       >
@@ -1770,7 +1799,6 @@ function EmptyKind(props: Pick<IndexPaneProps, 'kindKey' | 'kind' | 'onCreate' |
 function NewKindAction(
   props: Pick<IndexPaneProps, 'kindKey' | 'kind' | 'onCreate' | 'onOpen' | 'onNewAction'> & {
     members?: { id: string }[];
-    visible?: boolean;
   },
 ) {
   const mode = () =>
@@ -1803,7 +1831,7 @@ function NewKindAction(
   );
   onCleanup(() => props.onNewAction?.(undefined));
   return (
-    <Show when={mode() && props.visible !== false}>
+    <Show when={mode()}>
       <Button
         class="bordered index-new-kind"
         icon="plus"

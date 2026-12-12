@@ -193,6 +193,7 @@
     max-width: 100%;
     overflow: auto;
     overscroll-behavior: contain;
+    container: table-viewport / inline-size;
     scroll-padding-left: var(--table-title-width);
     padding-bottom: var(--page-bottom-space);
   }
@@ -623,6 +624,21 @@
     padding: var(--space-16) var(--space-8) var(--space-8);
     border-top: var(--rule-width) solid var(--line);
     border-bottom: 0;
+  }
+  /* The heading control rides the visible inline start and never outgrows the scroller, so its name, count and chevron stay readable after the grid scrolls sideways. */
+  .type-table .table-member-group th > .button {
+    position: sticky;
+    left: var(--space-8);
+    display: flex;
+    width: fit-content;
+    max-width: calc(100cqw - var(--space-16));
+    text-align: left;
+  }
+  .type-table .table-member-group th > .button .table-popup-count {
+    flex: none;
+  }
+  .type-table .table-member-group th > .button .icon {
+    flex: none;
   }
   .type-table tr:has(+ .table-member-group) td {
     border-bottom: 0;

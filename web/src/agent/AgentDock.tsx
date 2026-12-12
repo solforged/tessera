@@ -7,6 +7,7 @@ import type { OpenTarget } from '../core/contract';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
 import { Menu } from '../ui/Menu';
+import { agentProviderList } from './session';
 import type { AgentSession, AssistantPart, DockMessage } from './session';
 import './agent.css';
 
@@ -72,11 +73,14 @@ export function AgentDock(props: {
   /** The dock is on its way out: it plays its exit and takes no input. */
   leaving?: boolean;
 }) {
-  const [providers, { refetch }] = createResource(() => props.workshop.api.agentProviders());
+  // The same list Settings edits: a save or removal there reaches this dock without remounting it.
+  const providers = agentProviderList(props.workshop.api);
   const [chosen, setChosen] = createSignal(localStorage.getItem(PROVIDER_KEY));
   const provider = (): ProviderView | undefined => {
-    const list = providers()?.providers ?? [];
-    return list.find(item => item.id === chosen()) ?? list.find(item => item.id === providers()?.default) ?? list[0];
+    const list = providers.value()?.providers ?? [];
+    return (
+      list.find(item => item.id === chosen()) ?? list.find(item => item.id === providers.value()?.default) ?? list[0]
+    );
   };
   const choose = (id: string) => {
     setChosen(id);
@@ -105,8 +109,9 @@ export function AgentDock(props: {
   );
   // Providers may change in Settings, often in another window.
   const refresh = () => {
-    void refetch();
+    void providers.refresh();
   };
+  refresh();
   window.addEventListener('focus', refresh);
   onCleanup(() => window.removeEventListener('focus', refresh));
   // The thread follows new text while the reader is at its end, and stays put when they scrolled back.
@@ -251,7 +256,7 @@ export function AgentDock(props: {
               aria-haspopup="menu"
               aria-expanded={!!menu()}
               onClick={event => {
-                void refetch();
+                void providers.refresh();
                 setMenu(value => (value ? null : event.currentTarget));
               }}
             >
@@ -269,7 +274,7 @@ export function AgentDock(props: {
             label="Model"
             onDismiss={() => setMenu(null)}
             items={[
-              ...(providers()?.providers ?? []).map(item => ({
+              ...(providers.value()?.providers ?? []).map(item => ({
                 label: item.name,
                 secondary: item.model,
                 checked: item.id === provider()?.id,
@@ -317,7 +322,7 @@ export function AgentDock(props: {
         <Show
           when={props.session.messages().length}
           fallback={
-            <Show when={!providers.loading}>
+            <Show when={!providers.loading()}>
               <Show
                 when={provider()}
                 fallback={

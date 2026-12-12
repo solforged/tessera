@@ -6,7 +6,7 @@ import { Decoration, drawSelection, EditorView, keymap, ViewPlugin, WidgetType }
 import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 import type * as VimModule from '@replit/codemirror-vim';
 import type { Caret } from '../core/contract';
-import { textTokens } from '../document/text-tokens';
+import { isStableReference, textTokens } from '../document/text-tokens';
 import type { FieldKind, NameMatch } from '../api/types';
 import { kindLabels, kindNoun } from '../fields/kinds';
 import { guessFieldKind } from '../fields/value-reading';
@@ -269,9 +269,33 @@ class ReferenceWidget extends WidgetType {
   }
 }
 
+/** Where the alias of a stable reference begins, past its hidden `[[id|`, when the caret is in the alias or closer. */
+function aliasStart(token: Token, head: number): number | null {
+  if (!isStableReference(token) || token.alias === undefined) return null;
+  const start = token.start + 2 + token.id!.length + 1;
+  return head >= start && head < token.end ? start : null;
+}
+
+/** The hidden `[[id|` of a reference whose alias is being typed: its title stands in, so the ID never shows. */
+class AliasTargetWidget extends ReferenceWidget {
+  constructor(title: string, length: number, token: Token, open?: EditorHooks['openReference']) {
+    super(
+      `[[${title}|`,
+      length,
+      { start: token.start, end: token.end, kind: 'reference', value: token.value, id: token.id },
+      false,
+      undefined,
+      false,
+      open,
+    );
+  }
+}
+
 /**
- * Endpoints remain atomic; placing the caret inside a token exposes its source. A whole field entry is the
- * field widget's job; a whole-text reference to anything else, such as a choice value, still gets a label.
+ * Endpoints remain atomic; placing the caret inside a token exposes its source, except that a stable target's ID
+ * never shows: while the alias after it is typed, the target reads as its title and only the alias and closer are
+ * text. A whole field entry is the field widget's job; a whole-text reference to anything else, such as a choice
+ * value, still gets a label.
  */
 export function referenceDecorations(
   text: string,
@@ -308,8 +332,18 @@ export function referenceDecorations(
           }).range(token.start, token.end),
         ];
       }
-      if (token.kind !== 'reference' || /[\r\n]/.test(token.value) || (head > token.start && head < token.end))
-        return [];
+      if (token.kind !== 'reference' || /[\r\n]/.test(token.value)) return [];
+      if (head > token.start && head < token.end) {
+        const alias = aliasStart(token, head);
+        return alias === null
+          ? []
+          : [
+              Decoration.replace({
+                inclusive: false,
+                widget: new AliasTargetWidget(label(token.id!) || '…', alias - token.start, token, open),
+              }).range(token.start, alias),
+            ];
+      }
       const stable = /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(token.id!);
       const ambiguous = !stable && (names?.(token.id!)?.length ?? 0) > 1;
       return [
@@ -447,6 +481,38 @@ export function applyBracketInput(view: EditorView, from: number, to: number, te
   return true;
 }
 const bracketPairs = EditorView.inputHandler.of((view, from, to, text) => applyBracketInput(view, from, to, text));
+
+/**
+ * Backspace at the start of an alias would delete the hidden `|` and join the alias onto the ID. An empty alias
+ * gives up its `|` and the caret leaves the reference, which reads as its title again; any other alias keeps its
+ * text and the caret steps in front of the reference, as Left does. Other deletions and rewrites are untouched.
+ */
+export const aliasBackspace = EditorState.transactionFilter.of(transaction => {
+  const { startState } = transaction;
+  const caret = startState.selection.main;
+  if (
+    !transaction.docChanged ||
+    !transaction.isUserEvent('delete') ||
+    !caret.empty ||
+    startState.selection.ranges.length > 1
+  )
+    return transaction;
+  const token = textTokens(startState.doc.toString()).find(token => aliasStart(token, caret.head) === caret.head);
+  if (!token) return transaction;
+  const changes: { from: number; to: number; inserted: number }[] = [];
+  transaction.changes.iterChangedRanges((from, to, fromB, toB) => changes.push({ from, to, inserted: toB - fromB }));
+  const [change] = changes;
+  if (changes.length !== 1 || !change || change.from < token.start || change.to !== caret.head || change.inserted)
+    return transaction;
+  return token.alias === '' && token.locator === undefined
+    ? {
+        changes: { from: caret.head - 1, to: caret.head },
+        selection: { anchor: token.end - 1 },
+        userEvent: 'delete.backward',
+        scrollIntoView: true,
+      }
+    : { selection: { anchor: token.start }, userEvent: 'select', scrollIntoView: true };
+});
 
 const setDraft = StateEffect.define<{ from: number; to: number } | null>();
 const draftMark = Decoration.mark({ class: 'outline-reference-draft' });
@@ -612,6 +678,7 @@ export class PaneEditor {
           references(hooks),
           EditorView.inputHandler.of((view, from, to, text) => hooks.input(view, from, to, text)),
           bracketPairs,
+          aliasBackspace,
           draftReference,
           keymap.of([
             { key: 'Mod-b', run: view => toggleEmphasis(view, '**'), preventDefault: true },

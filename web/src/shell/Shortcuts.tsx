@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from 'solid-js';
 import type { Command, CommandRegistry } from '../core/contract';
+import { keyLabel, keysLabel } from '../core/beside';
 import { Popup } from '../ui/Popup';
 import { isPhone } from '../ui/viewport';
 import { cardOperators } from '../core/card-text';
@@ -59,7 +60,7 @@ export function Shortcuts(props: { commands: CommandRegistry; onDismiss(): void 
     >
       <header class="shortcuts-head">
         <h2 class="popup-title">Keys and syntax</h2>
-        <kbd>⌘/</kbd>
+        <kbd>{keyLabel('⌘/')}</kbd>
       </header>
       {/* The sheet takes focus here, so PageDown, Space and the arrows scroll it. */}
       <div class="shortcuts-columns" tabIndex={0} role="region" aria-label="Keys and syntax reference">
@@ -89,7 +90,7 @@ export function Shortcuts(props: { commands: CommandRegistry; onDismiss(): void 
                     {command => (
                       <>
                         <dt>
-                          <kbd>{command.keys!.join(' / ')}</kbd>
+                          <kbd>{keysLabel(command.keys!)}</kbd>
                         </dt>
                         <dd>{command.title}</dd>
                       </>

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { FieldDefinition } from '../api/types';
-import { choiceRows, hasValueEditor, partialFieldDate } from './value-options';
+import { choiceRows, hasValueEditor, optionNameProblem, partialFieldDate } from './value-options';
 
 const options = [
   { id: 'seed', text: 'Seedling' },
@@ -32,6 +32,59 @@ describe('choice rows', () => {
   });
   test('creates an unmatched option without changing its spelling', () => {
     expect(choiceRows(options, ' Dormant ')).toEqual([{ kind: 'create', text: 'Dormant' }, { kind: 'clear' }]);
+  });
+  test('tells apart options that share a name by their place among them', () => {
+    const twins = [
+      { id: 'first', text: 'Budding' },
+      { id: 'seed', text: 'Seedling' },
+      { id: 'second', text: ' budding ' },
+    ];
+    expect(choiceRows(twins, '')).toEqual([
+      { kind: 'option', option: twins[0]!, duplicate: { place: 1, count: 2 } },
+      { kind: 'option', option: twins[1]! },
+      { kind: 'option', option: twins[2]!, duplicate: { place: 2, count: 2 } },
+      { kind: 'clear' },
+    ]);
+  });
+  test('leads a typed name with the written option, so Enter keeps it instead of its twin', () => {
+    const named = [
+      { id: 'seedling', text: 'Seedling' },
+      { id: 'first', text: 'Budding' },
+      { id: 'seed', text: 'Seed' },
+      { id: 'second', text: 'budding' },
+    ];
+    const order = (query: string, current?: string) =>
+      choiceRows(named, query, current).map(row => (row.kind === 'option' ? row.option.id : row.kind));
+    expect(order('Budding', 'second')).toEqual(['second', 'first', 'clear']);
+    expect(order(' budding ', 'first')).toEqual(['first', 'second', 'clear']);
+    expect(order('seed', 'seedling')).toEqual(['seed', 'seedling', 'clear']);
+    expect(order('bud', 'second')).toEqual(['first', 'second', 'create', 'clear']);
+    expect(order('', 'second')).toEqual(['seedling', 'first', 'seed', 'second', 'clear']);
+  });
+});
+
+describe('option names', () => {
+  const siblings = [
+    { id: 'seed', text: 'Seedling' },
+    { id: 'evergreen', text: ' Evergreen ' },
+  ];
+  test('refuses a name a sibling has, whatever its case or spacing', () => {
+    for (const name of ['Evergreen', '  evergreen', 'EVERGREEN '])
+      expect(optionNameProblem(name, siblings)).toBe('An option named Evergreen already exists.');
+    expect(optionNameProblem('evergreen', siblings, 'seed')).toBe('An option named Evergreen already exists.');
+  });
+  test('lets an option keep its own name however its case or spacing changes', () => {
+    for (const name of ['Evergreen', 'evergreen', ' EVERGREEN  '])
+      expect(optionNameProblem(name, siblings, 'evergreen')).toBeNull();
+  });
+  test('lets an option that already has a twin keep its name but not take a third', () => {
+    const twins = [...siblings, { id: 'twin', text: 'evergreen' }];
+    expect(optionNameProblem('Evergreen', twins, 'twin')).toBeNull();
+    expect(optionNameProblem('Seedling', twins, 'twin')).toBe('An option named Seedling already exists.');
+  });
+  test('refuses a blank name and accepts a new one', () => {
+    expect(optionNameProblem('   ', siblings)).toBe('An option needs a name.');
+    expect(optionNameProblem(' Dormant ', siblings)).toBeNull();
   });
 });
 

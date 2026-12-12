@@ -1,4 +1,5 @@
-import type { BlockKind, FieldDefinition, FieldKind } from '../api/types';
+import type { BlockKind, FieldDefinition, FieldKind, Reading } from '../api/types';
+import { plainText, type BlockLookup } from '../model/names';
 import { checkboxValue } from './kinds';
 import { partialFieldDate } from './value-options';
 import { parseTaskDate } from '../tasks/date-input';
@@ -49,4 +50,15 @@ export function guessFieldKind(
   if (/^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value))) return 'number';
   if (/^https?:\/\/[^/?#\s]+[^\s]*$/.test(value)) return 'url';
   return null;
+}
+
+/**
+ * A reading as the sheet shows it. Text readings carry the stored string, so their links resolve to live labels
+ * the way Written value does; the stored text and its IDs are never changed.
+ */
+export function readingLabel(reading: Reading, lookup: BlockLookup): string {
+  if (!reading.ok) return reading.problem;
+  if (typeof reading.value === 'string') return plainText(reading.value, lookup);
+  if (typeof reading.value !== 'object') return String(reading.value);
+  return `${reading.value.from ?? '?'} to ${reading.value.through ?? '?'}`;
 }

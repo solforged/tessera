@@ -96,6 +96,11 @@ export function indexKindTarget(kind: IndexKind): OpenTarget {
   return { kind: 'index', key: kind.key };
 }
 
+/** An explicit "Open list" lands in the List projection, except for tag-only kinds, which have no notes to list and open their Table. */
+export function indexKindList(kind: IndexKind): OpenTarget {
+  return tagOnly(kind) ? indexKindTarget(kind) : { kind: 'index', key: kind.key };
+}
+
 /** The Index's finding-aid heads, in order; spreads follow under their own head. */
 export const shelves: readonly (readonly [Shelf, string])[] = [
   ['notes', 'Notes'],

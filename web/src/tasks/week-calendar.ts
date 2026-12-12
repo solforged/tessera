@@ -5,6 +5,8 @@ import { isFinished } from './task-labels';
 const taskStatuses: TaskStatus[] = ['todo', 'doing', 'waiting', 'done', 'cancelled'];
 const taskQueryLimit = 2000;
 const minutesPerDay = 24 * 60;
+/** A timed card's full height in minutes. With less room before the next card in its lane it is short. */
+export const weekCardMinutes = 45;
 
 export interface WeekEntry {
   key: string;
@@ -21,6 +23,11 @@ export interface TimedWeekEntry {
   lane: number;
   lanes: number;
   heightMinutes: number;
+}
+
+export interface WeekHours {
+  start: number;
+  end: number;
 }
 
 export interface IncompleteWeekRange {
@@ -72,7 +79,7 @@ export function weekHourBounds(
   timedMinutes: readonly number[],
   nowMinute: number | null,
   showAllHours: boolean,
-): { start: number; end: number } {
+): WeekHours {
   if (showAllHours) return { start: 0, end: 24 };
   const points = nowMinute === null ? [...timedMinutes] : [...timedMinutes, nowMinute];
   if (!points.length) return { start: 8, end: 18 };
@@ -81,6 +88,25 @@ export function weekHourBounds(
   const start = Math.max(0, minHour - 1);
   const end = Math.min(24, Math.max(start + 6, maxHour + 2));
   return { start, end };
+}
+
+/**
+ * The hours a week keeps showing while it is planned. Work outside them extends them, with the room `weekHourBounds`
+ * leaves beyond work; everything inside leaves them as they are. A drop therefore never moves the grid under the pointer
+ * and Undo never closes it. Another week or the hours toggle starts again from `weekHourBounds`.
+ */
+export function holdWeekHours(held: WeekHours, timedMinutes: readonly number[], nowMinute: number | null): WeekHours {
+  let earliest = nowMinute ?? Infinity;
+  let latest = nowMinute ?? -Infinity;
+  for (const minute of timedMinutes) {
+    earliest = Math.min(earliest, minute);
+    latest = Math.max(latest, minute);
+  }
+  const first = Math.floor(earliest / 60);
+  const last = Math.floor(latest / 60);
+  const start = first < held.start ? Math.max(0, first - 1) : held.start;
+  const end = last >= held.end ? Math.min(24, last + 2) : held.end;
+  return start === held.start && end === held.end ? held : { start, end };
 }
 
 export function snapWeekMinutes(minutes: number): number {
@@ -160,7 +186,7 @@ export function weekTaskEntries(rows: readonly TaskRow[], dates: readonly (strin
   );
 }
 
-/** Thirty-minute overlaps share lanes; spare room lets cards show a second title line without covering the next card. */
+/** Thirty-minute overlaps share lanes; spare room lets a card keep its clock above its title without covering the next card. */
 export function layoutWeekTimedEntries(entries: readonly WeekEntry[]): TimedWeekEntry[] {
   const timed = entries
     .filter(entry => entry.kind === 'scheduled' && entry.time !== null)
@@ -174,7 +200,7 @@ export function layoutWeekTimedEntries(entries: readonly WeekEntry[]): TimedWeek
     for (let index = group.length - 1; index >= 0; index--) {
       const item = group[index]!;
       item.lanes = laneEnds.length;
-      item.heightMinutes = Math.min(45, laneEnds[item.lane]! - item.minute);
+      item.heightMinutes = Math.min(weekCardMinutes, laneEnds[item.lane]! - item.minute);
       laneEnds[item.lane] = item.minute;
     }
     group = [];

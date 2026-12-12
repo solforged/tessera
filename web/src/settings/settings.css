@@ -562,7 +562,11 @@
     }
   }
 
-  /* History, its own pane in Settings' frame: the newest fifty, newest first; Undo waits for hover where there is hover. */
+  /* History, its own pane in Settings' frame: the newest fifty, newest first; Undo waits for hover where there is hover.
+   The pane keeps the entry being read in place as changes arrive above it (HistoryPane.tsx), so the browser must not move it too. */
+  .history-pane {
+    overflow-anchor: none;
+  }
   .settings-changes {
     margin: 0;
     padding: 0;
@@ -656,6 +660,9 @@
   }
   .notebooks-add {
     align-items: end;
+  }
+  .settings-pane .settings-label p.notebooks-error {
+    margin-top: var(--space-8);
   }
 
   /* About: one label column, so values line up down the section; values are what the machine knows, in mono. */

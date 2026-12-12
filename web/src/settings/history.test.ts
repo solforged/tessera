@@ -1,6 +1,8 @@
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
 import { ApiError, createApi, setTransport } from '../api/client';
 import type { HistoryEntry } from '../api/types';
+import { appendOlder, joinNewest, readNewest } from './history';
+import type { HistoryRead } from './history';
 
 const fetchMock = spyOn(globalThis, 'fetch');
 afterEach(() => {
@@ -106,4 +108,81 @@ test('history names who made each change without showing raw device ids', async 
   expect(historyActor({ ...entry, origin: null, actor: { kind: 'client', name: 'tessera-cli' } }, null, names)).toBe(
     'tessera-cli',
   );
+});
+
+/** Changes 1 to `newest`, newest first, each with its own sequence, id and time. */
+const log = (newest: number): HistoryEntry[] =>
+  Array.from({ length: newest }, (_, index) => {
+    const seq = newest - index;
+    return { ...entry, seq, change_id: `change-${seq}`, created_at: seq, page: null };
+  });
+const readLog =
+  (changes: HistoryEntry[]): HistoryRead =>
+  async (limit, before) =>
+    changes.filter(change => before === undefined || change.seq < before).slice(0, limit);
+const seqs = (changes: readonly HistoryEntry[]) => changes.map(change => change.seq);
+/** The newest 50 of changes 1 to 100, then the next 50 after Show more. */
+const twoPages = async () => appendOlder(joinNewest(undefined, await readNewest(readLog(log(100)))), 51, log(50));
+
+test('newer changes join every loaded page and leave unchanged rows as they were', async () => {
+  const shown = await twoPages();
+  expect(seqs(shown.entries)).toEqual(seqs(log(100)));
+  const next = joinNewest(shown, await readNewest(readLog(log(120)), 100));
+  expect(seqs(next.entries)).toEqual(seqs(log(120)));
+  expect(next.entries[20]).toBe(shown.entries[0]);
+  expect(next.entries.at(-1)).toBe(shown.entries.at(-1));
+  expect(next.more).toBe(shown.more);
+  // Nothing new: the same list comes back, so no row is rebuilt or moved.
+  expect(joinNewest(next, await readNewest(readLog(log(120)), 120))).toBe(next);
+});
+
+test('a refresh that missed more than a page reads the pages between instead of leaving a hole', async () => {
+  const shown = joinNewest(undefined, await readNewest(readLog(log(100))));
+  const before: Array<number | undefined> = [];
+  const read: HistoryRead = (limit, cursor) => {
+    before.push(cursor);
+    return readLog(log(300))(limit, cursor);
+  };
+  const next = joinNewest(shown, await readNewest(read, 100));
+  expect(before).toEqual([undefined, 251, 201, 151]);
+  expect(seqs(next.entries)).toEqual(seqs(log(300)).slice(0, 250));
+});
+
+test('a refresh too far behind starts over from the newest changes', async () => {
+  const shown = joinNewest(undefined, await readNewest(readLog(log(100))));
+  const next = joinNewest(shown, await readNewest(readLog(log(5000)), 100));
+  expect(next.entries[0]?.seq).toBe(5000);
+  expect(next.entries.every(change => change.seq > 100)).toBe(true);
+  expect(next.more).toBe(true);
+});
+
+test('a sync that renumbers changes drops the loaded rows its sequences no longer describe', async () => {
+  const shown = await twoPages();
+  const renumbered = log(101).map(change =>
+    change.seq === 100 ? { ...change, change_id: 'rebased', created_at: 1_000 } : change,
+  );
+  const next = joinNewest(shown, await readNewest(readLog(renumbered), 100));
+  expect(seqs(next.entries)).toEqual(seqs(renumbered).slice(0, 50));
+  expect(next.more).toBe(true);
+});
+
+test('an undo among the newest changes marks the older loaded change it reversed as undone', async () => {
+  const shown = await twoPages();
+  const undo = { ...log(101)[0]!, undoable: false, undoes: 20 };
+  const next = joinNewest(shown, await readNewest(readLog([undo, ...log(100)]), 100));
+  expect(next.entries.find(change => change.seq === 20)).toMatchObject({ undoable: false, undone_by: 101 });
+  expect(next.entries.find(change => change.seq === 21)).toBe(shown.entries.find(change => change.seq === 21));
+});
+
+test('an older page keeps loaded undos and is dropped when the list no longer ends where it was read', async () => {
+  const undo = { ...log(101)[0]!, undoable: false, undoes: 40 };
+  const head = joinNewest(undefined, await readNewest(readLog([undo, ...log(100)])));
+  // Read before the undo committed, so it still lists change 40 as undoable.
+  const page = await readLog(log(100))(50, 52);
+  expect(appendOlder(head, 52, page).entries.find(change => change.seq === 40)).toMatchObject({
+    undoable: false,
+    undone_by: 101,
+  });
+  const started = joinNewest(undefined, await readNewest(readLog(log(5000))));
+  expect(appendOlder(started, 52, page)).toBe(started);
 });

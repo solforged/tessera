@@ -40,8 +40,8 @@ templates that use the field.
 
 New field asks for Name and Kind together, defaults to Text, and refuses
 duplicates and the characters `name::` shorthand refuses. Creating the
-definition and its chosen kind is one undoable edit; redo restores the same
-definition.
+definition and its chosen kind is one undoable edit. The register brings
+the new field into view. Redo restores the same definition.
 
 Filtering the index does not change definitions; an empty result offers Clear
 filter.
@@ -114,6 +114,9 @@ Deleting an in-use choice option from Atoms opens an impact confirmation with
 the affected value and owner counts. Continuing keeps its labels as written
 problem values, with their child notes, rather than unresolved option IDs. One
 Undo restores the options and the exact original values.
+
+Each option in a choice field needs a distinct name. Adding or renaming
+an option checks the other names in that field.
 
 Choice and relation value pickers check the current value, expose it as selected
 and start the keyboard cursor there. An unmatched choice query offers
@@ -441,7 +444,8 @@ Choice sorts follow the options' order on the field page, first option first
 when ascending. Problem values follow all options and empty values come last in
 either direction. Relation fields sort by their target labels, not authored
 reference labels. Title sorts use the finding aid's case- and diacritic-folded
-filing key, placing accented Latin titles with their base letters.
+filing key, placing accented Latin titles with their base letters. Sorting
+by Title from the column heading changes the same sort as the Sort menu.
 
 Span sorts compare start year, then end year. Open starts sort first and open
 ends last among equal starts. Unreadable and empty values follow readable spans.

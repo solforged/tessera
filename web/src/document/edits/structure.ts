@@ -1,4 +1,6 @@
 import { newTask } from '../../model/tasks';
+import { treeMoves } from '../outline-mechanics';
+import type { TreeCommand } from '../outline-mechanics';
 import { sameState } from '../types';
 import type { Edit } from '../contract';
 import type { DocumentInternals } from './internals';
@@ -91,16 +93,25 @@ export function editMoveTo(
   session.move(session.selected(edit.ids), edit.parentId, edit.after);
 }
 
+/** Runs a tree command on a selection's roots; where `treeMoves` plans nothing, the command is unavailable in menus. */
+function rearrange(
+  doc: DocumentInternals,
+  session: EditSession,
+  command: TreeCommand,
+  edit: { ids: string[]; zoomRoot?: string | null },
+) {
+  const ids = session.selected(edit.ids, edit.zoomRoot);
+  const { moves } = treeMoves(doc, command, ids, edit.zoomRoot);
+  for (const move of moves) session.move(move.ids, move.parentId, move.after);
+  return { ids, moves };
+}
+
 export function editIndent(
   doc: DocumentInternals,
   session: EditSession,
   edit: Extract<Edit, { kind: 'indent' }>,
 ): void {
-  const ids = session.selected(edit.ids, edit.zoomRoot);
-  if (!ids.length) return;
-  const parent = doc.outline.previousSibling(ids[0]!);
-  if (!parent) return;
-  session.move(ids, parent, doc.outline.children(parent).at(-1) ?? null);
+  rearrange(doc, session, 'indent', edit);
 }
 
 export function editOutdent(
@@ -109,28 +120,17 @@ export function editOutdent(
   edit: Extract<Edit, { kind: 'outdent' }>,
 ): void {
   const { actions } = session;
-  const ids = session.selected(edit.ids, edit.zoomRoot);
-  if (!ids.length) return;
-  const parent = doc.outline.parentOf(ids[0]!);
-  const groups = new Map<string, string[]>();
-  for (const id of ids) {
-    const owner = doc.outline.parentOf(id);
-    if (owner === doc.pageId || owner === edit.zoomRoot) continue;
-    const group = groups.get(owner) ?? [];
-    group.push(id);
-    groups.set(owner, group);
-  }
-  for (const [owner, roots] of groups) session.move(roots, doc.outline.parentOf(owner), owner);
+  const { ids, moves } = rearrange(doc, session, 'outdent', edit);
   // An empty todo that Enter continued leaves the task list with its indent: below a plain line it becomes a plain line.
   const only = ids.length === 1 ? doc.snapshot(ids[0]!) : null;
   const task = only && doc.block(only.id)?.task;
   if (
     only &&
-    groups.size &&
+    moves.length &&
     task &&
     !only.text &&
     !doc.outline.children(only.id).length &&
-    !doc.block(parent)?.task &&
+    !doc.block(doc.outline.parentOf(only.id))?.task &&
     sameState(task, newTask('todo'))
   )
     actions.push({
@@ -143,18 +143,5 @@ export function editOutdent(
 }
 
 export function editMove(doc: DocumentInternals, session: EditSession, edit: Extract<Edit, { kind: 'move' }>): void {
-  const ids = session.selected(edit.ids, edit.zoomRoot);
-  if (!ids.length) return;
-  const parent = doc.outline.parentOf(ids[0]!);
-  if (ids.some(id => doc.outline.parentOf(id) !== parent)) return;
-  const siblings = doc.outline.children(parent);
-  const first = siblings.indexOf(ids[0]!);
-  const last = siblings.indexOf(ids.at(-1)!);
-  if (edit.direction === 'up') {
-    if (first <= 0) return;
-    session.move(ids, parent, siblings[first - 2] ?? null);
-  } else {
-    if (last + 1 >= siblings.length) return;
-    session.move(ids, parent, siblings[last + 1]!);
-  }
+  rearrange(doc, session, edit.direction, edit);
 }

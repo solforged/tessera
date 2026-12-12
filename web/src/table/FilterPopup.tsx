@@ -8,6 +8,7 @@ import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
 import { Picker } from '../ui/Picker';
 import { Popup } from '../ui/Popup';
+import { filterDateError } from '../tasks/date-input';
 import { filterOperatorLabel, filterOperators } from './query';
 
 type FilterRow =
@@ -137,6 +138,8 @@ export function FilterPopup(props: {
     },
   );
   const valueError = createMemo(() => (identity() && (pages.error || names.error) ? 'Could not load targets.' : ''));
+  /** A typed date the core would refuse stays in the input, uncommitted, until it is corrected. */
+  const dateError = () => (step() === 'value' && definition()?.kind === 'date' ? filterDateError(query()) : null);
   const rows = createMemo((): FilterRow[] => {
     if (step() === 'field') {
       const matching = props.fields
@@ -183,7 +186,8 @@ export function FilterPopup(props: {
       ]
         .filter(value => value.label.toLocaleLowerCase().includes(needle()))
         .map((value): FilterRow => ({ kind: 'value', ...value }));
-      if (query().trim()) dates.push({ kind: 'value', value: query().trim(), label: `Date: ${query().trim()}` });
+      if (query().trim() && !filterDateError(query()))
+        dates.push({ kind: 'value', value: query().trim(), label: `Date: ${query().trim()}` });
       return dates;
     }
     const unchanged = props.initialFilter?.value === query();
@@ -194,6 +198,11 @@ export function FilterPopup(props: {
   });
   const finish = async (value: string | null) => {
     if (busy()) return;
+    const invalid = value !== null && definition()?.kind === 'date' ? filterDateError(value) : null;
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
     setBusy(true);
     try {
       const chosen = field()!;
@@ -313,7 +322,7 @@ export function FilterPopup(props: {
             return true;
           }}
           busy={busy() || !!(identity() && (pages.loading || names.loading))}
-          error={error() || valueError() || undefined}
+          error={error() || valueError() || dateError() || undefined}
           empty={
             step() === 'value'
               ? identity()
@@ -395,7 +404,13 @@ export function FilterPopup(props: {
             const value = event.currentTarget.value;
             setQuery(value);
             if (step() === 'value')
-              setDraftValue(identity() || definition()?.kind === 'choice' ? undefined : value.trim() || undefined);
+              setDraftValue(
+                identity() ||
+                  definition()?.kind === 'choice' ||
+                  (definition()?.kind === 'date' && filterDateError(value))
+                  ? undefined
+                  : value.trim() || undefined,
+              );
           }}
         />
         <div
@@ -439,6 +454,11 @@ export function FilterPopup(props: {
         <Show when={valueError()}>
           <p class="error" role="alert">
             {valueError()}
+          </p>
+        </Show>
+        <Show when={dateError()}>
+          <p class="error" role="alert">
+            {dateError()}
           </p>
         </Show>
         <Show when={error()}>

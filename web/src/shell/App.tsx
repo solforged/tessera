@@ -13,7 +13,7 @@ import {
 } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type { Block, Type, View, WorkshopInfo } from '../api/types';
-import { mac } from '../core/beside';
+import { besideNeedsWidth, mac } from '../core/beside';
 import type { WorkshopClient } from '../document/contract';
 import { createWorkshopClient, type Workshop } from '../workflows/workshop';
 import { bindSyncApi } from '../sync/state';
@@ -73,7 +73,7 @@ import { installQuickCapture } from './quick-capture';
 import { installHomeShortcuts } from './home-shortcuts';
 import { besideSlot, insertPane, journalTurn, MAX_PANES, paneCapacity, revealedStart, windowStart } from './pane-row';
 import { paneModules } from './pane-modules';
-import { copyView, pageIdOf, paneLabel, snapshotView } from './pane-state';
+import { copyView, forgetPages, pageIdOf, paneLabel, showsPage, snapshotView } from './pane-state';
 import type { VimMode } from './pane-state';
 import { GlobalBanner } from './GlobalBanner';
 import { WorkshopContext, type WorkshopShell } from './context';
@@ -385,7 +385,7 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
   ) => {
     if (beside && !canOpenBeside(owner)) {
       beside = false;
-      showNotice({ message: 'Needs a wider window to open beside.' });
+      showNotice({ message: besideNeedsWidth });
     }
     const slot =
       insertAt !== undefined
@@ -653,7 +653,7 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
   ) => {
     if (beside && !canOpenBeside(owner)) {
       beside = false;
-      showNotice({ message: 'Needs a wider window to open beside.' });
+      showNotice({ message: besideNeedsWidth });
     }
     const pane: PaneId = beside ? (besideSlot(order(), owner).existing ?? `${owner}:beside`) : owner;
     // An earlier day than the one showing turns back, as Back does.
@@ -988,7 +988,53 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
       reportError(reason);
     }
   };
-  /** Delete pages in one undoable step, and move panes showing them, or reading their sources, to another page. Undo reopens a page deleted from its own menu. */
+  /**
+   * Back and Forward keep no entry for a deleted page. A pane that was showing one, or reading its source, turns back
+   * to the nearest entry of its history that remains, the list or page it came from, or opens `home` when none does.
+   */
+  const forgetDeleted = async (gone: ReadonlySet<string>, home: () => Promise<HistoryEntry>) => {
+    // Only a pane with nothing left to return to needs the home page, and resolving it can create today's journal.
+    const bare = order().some(
+      pane => showsPage(entry(pane), gone) && !forgetPages(sessions()[pane]!, gone).entries.length,
+    );
+    const fallback = bare ? await home() : undefined;
+    const stranded = order().filter(pane => showsPage(entry(pane), gone));
+    // Panes showing something else only lose entries; what they show stays put.
+    setSessions(values => {
+      let next = values;
+      for (const [pane, session] of Object.entries(values)) {
+        const kept = stranded.includes(pane) ? session : forgetPages(session, gone);
+        if (kept !== session) next = { ...next, [pane]: kept };
+      }
+      return next;
+    });
+    for (const pane of stranded) {
+      const left = forgetPages(sessions()[pane]!, gone);
+      pendingCaretInput.cancel();
+      cancelNavigation(pane);
+      navigatePane(
+        pane,
+        left.entries.length ? 'back' : 'forward',
+        () => {
+          const latest = sessions()[pane];
+          if (!latest) return;
+          const kept = forgetPages(latest, gone);
+          const next = kept.entries.length ? kept : fallback && { ...kept, entries: [fallback], index: 0 };
+          if (!next) return;
+          batch(() => {
+            setSessions(values => ({ ...values, [pane]: cover() ? passiveHistory(next) : next }));
+            setActive(pane);
+            reveal(pane);
+          });
+          const pageId = pageIdOf(next.entries[next.index]);
+          if (pageId) remember(pageId);
+          focusPane(pane);
+        },
+        pageIdOf(left.entries.length ? left.entries[left.index] : fallback),
+      );
+    }
+  };
+  /** Delete pages in one undoable step, and turn panes showing them, or reading their sources, back to where they came from. Undo reopens a page deleted from its own menu. */
   const deletePages = async (
     pages: { id: string; title: string }[],
     label = pages.length === 1 ? `“${pages[0]!.title}”` : `${pages.length} notes`,
@@ -999,8 +1045,7 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
       const reason = builtInTagReason(pages[index]!.title, capabilities[index], 'delete');
       if (reason) throw new Error(reason);
     }
-    const ids = new Set(pages.map(page => page.id)),
-      roots = workshop.roots(),
+    const roots = workshop.roots(),
       done: typeof pages = [];
     try {
       for (const page of pages) {
@@ -1012,23 +1057,28 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
         const message = `${done.length === pages.length ? label : `${done.length} notes`} deleted`;
         setDeleted({ pages: done, label: done.length === pages.length ? label : `${done.length} notes`, reopen });
         showNotice({ message, actions: [{ label: 'Undo', run: restorePage }] });
-        const remaining = workshop.roots().find(block => !ids.has(block.id));
+        const gone = new Set(done.map(page => page.id));
         const previousDay = new Date(`${todayDate()}T12:00:00`);
         previousDay.setDate(previousDay.getDate() - 1);
         const deletedToday = roots.some(
-          root => ids.has(root.id) && root.kind === 'journal' && root.text === todayDate(),
+          root => gone.has(root.id) && root.kind === 'journal' && root.text === todayDate(),
         );
-        // Do not recreate a deleted journal date: that would prevent restoring its IDs.
-        const replacement = async () =>
-          remaining?.id ?? (deletedToday ? await workshop.journal(localDate(previousDay)) : await workshop.today());
-        for (const owner of order()) {
-          const current = entry(owner);
-          if (
-            ids.has(pageIdOf(current) ?? '') ||
-            (current?.target.kind === 'reader' && ids.has(current.target.sourceId))
-          )
-            open({ kind: 'page', pageId: await replacement() }, false, owner);
-        }
+        // Without history to return to, a pane opens today's journal. Do not recreate a deleted journal date: that
+        // would prevent restoring its IDs.
+        await forgetDeleted(gone, async () => {
+          const pageId = deletedToday ? await workshop.journal(localDate(previousDay)) : await workshop.today();
+          return {
+            target: { kind: 'page', pageId },
+            view: {
+              zoom: null,
+              caret: null,
+              scroll: null,
+              folds: null,
+              showArchived: false,
+              projection: pagePresentations()[pageId]?.projection,
+            },
+          };
+        });
         setDeletionUndoSequence(workshop.changeSequence());
       }
     }
@@ -2545,6 +2595,7 @@ export function App(props: { onWorkshop?(workshop: Workshop): void } = {}) {
                     commands={commands}
                     workshop={workshop}
                     noteKinds={index()?.kinds ?? []}
+                    besideUnavailable={!canOpenBeside(state.pane)}
                     onDismiss={() => setPopup(null)}
                     onRestoreFocus={() => {
                       if (!popup() && active() === state.pane) focusPane(state.pane);

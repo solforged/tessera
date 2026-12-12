@@ -219,6 +219,10 @@
     color: var(--muted);
     font: var(--weight-body) var(--text-control) / var(--line-control) var(--font-body);
   }
+  /* A filtered-empty list keeps its status line and Clear filters together. */
+  .index-empty > .empty-state {
+    margin: 0 0 var(--space-16);
+  }
   .index-empty-hint:last-child {
     margin-bottom: 0;
   }

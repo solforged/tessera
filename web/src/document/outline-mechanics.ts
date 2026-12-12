@@ -54,3 +54,66 @@ export function boundaryDeletion(
     return previousVisible ? { kind: 'merge', sourceId: id, destinationId: previousVisible } : null;
   return doc.outline.depth(id) > 0 ? { kind: 'outdent', ids: [id] } : null;
 }
+
+/** What Indent, Outdent and Move up or down do to a selection's roots. */
+export type TreeCommand = 'indent' | 'outdent' | 'up' | 'down';
+
+/** `ids` become children of `parentId` after `after`, or its first children when `after` is null. */
+export interface TreeMove {
+  ids: string[];
+  parentId: string;
+  after: string | null;
+}
+
+/**
+ * The moves a tree command makes on a selection's roots, in outline order, or why it makes none. Edits run the moves
+ * and menus show the reason, so a command is unavailable exactly when running it would change nothing. `ids` lie in
+ * the zoom root's subtree; a pane may also offer the zoom root itself, which cannot move inside its own zoom. No roots
+ * mean no moves and no reason.
+ */
+export function treeMoves(
+  doc: Pick<PageDocument, 'pageId' | 'outline'>,
+  command: TreeCommand,
+  ids: string[],
+  zoomRoot?: string | null,
+): { moves: TreeMove[]; reason?: string } {
+  const { outline } = doc;
+  const first = ids[0];
+  if (!first) return { moves: [] };
+  const blocked = (reason: string) => ({ moves: [], reason });
+  if (zoomRoot && ids.includes(zoomRoot)) return blocked('Zoom out to move this note.');
+  const parent = outline.parentOf(first);
+  const siblings = outline.children(parent);
+  if (command === 'indent') {
+    const above = siblings[siblings.indexOf(first) - 1];
+    if (!above) return blocked('No earlier note at this level to indent under.');
+    return { moves: [{ ids, parentId: above, after: outline.children(above).at(-1) ?? null }] };
+  }
+  if (command === 'outdent') {
+    const groups = new Map<string, string[]>();
+    for (const id of ids) {
+      const owner = outline.parentOf(id);
+      if (owner === doc.pageId || owner === zoomRoot) continue;
+      const group = groups.get(owner) ?? [];
+      group.push(id);
+      groups.set(owner, group);
+    }
+    if (!groups.size)
+      return blocked(zoomRoot ? 'Already at the top level of the zoomed note.' : 'Already at the top level.');
+    return {
+      moves: Array.from(groups, ([owner, roots]) => ({ ids: roots, parentId: outline.parentOf(owner), after: owner })),
+    };
+  }
+  if (ids.some(id => outline.parentOf(id) !== parent))
+    return blocked('Select notes with the same parent to move them up or down.');
+  if (command === 'up') {
+    const at = siblings.indexOf(first);
+    return at <= 0
+      ? blocked('Already first at this level.')
+      : { moves: [{ ids, parentId: parent, after: siblings[at - 2] ?? null }] };
+  }
+  const last = siblings.indexOf(ids.at(-1)!);
+  return last + 1 >= siblings.length
+    ? blocked('Already last at this level.')
+    : { moves: [{ ids, parentId: parent, after: siblings[last + 1]! }] };
+}

@@ -8,7 +8,7 @@ const browserEntry = 'solid-js/dist/solid.js';
 const solid = (await import(browserEntry)) as typeof Solid;
 mock.module('solid-js', () => solid);
 const { createRoot, createSignal, useContext } = await import('solid-js');
-const { createAgentSession } = await import('./session');
+const { agentProviderList, createAgentSession } = await import('./session');
 const { AgentMarks } = await import('./marks');
 const { createApi, setTransport } = await import('../api/client');
 
@@ -339,4 +339,39 @@ test('provider requests share transport, base URL, signals, and service errors',
   expect(new Headers(calls[1]!.init.headers).get('Content-Type')).toBe('application/json');
   await expect(client.testAgentProvider('id/with space', signal)).rejects.toThrow('Invalid key.');
   expect(calls[2]!.url).toBe('http://test.local/api/agent/providers/id%2Fwith%20space/test');
+});
+
+test('the provider list is shared per client and a save outranks an older fetch', async () => {
+  const empty = { providers: [], default: null };
+  const saved = {
+    providers: [
+      {
+        id: 'one',
+        name: 'Ollama',
+        protocol: 'openai' as const,
+        base_url: 'http://localhost:11434/v1',
+        model: 'm',
+        has_key: false,
+      },
+    ],
+    default: 'one',
+  };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  setTransport(async () => {
+    await gate;
+    return Response.json(empty);
+  });
+  const client = createApi('http://test.local');
+  const dock = agentProviderList(client);
+  expect(agentProviderList(client)).toBe(dock);
+  const stale = dock.refresh();
+  expect(dock.loading()).toBe(true);
+  dock.set(saved);
+  expect(dock.loading()).toBe(false);
+  release();
+  await stale;
+  expect(dock.value()).toEqual(saved);
+  dock.set(empty);
+  expect(dock.value()).toEqual(empty);
 });

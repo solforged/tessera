@@ -1045,7 +1045,7 @@ export function AgendaPane(props: AgendaPaneProps) {
               date={date()}
               today={props.workshop.todayDate()}
               rows={weekRows()}
-              overdueToday={date() === props.workshop.todayDate() ? dayGroups().overdue.length : 0}
+              overdueToday={date() === props.workshop.todayDate() ? dayGroups().overdue : []}
               loading={weekLoading()}
               disabled={busy()}
               onSelect={date => update({ date, scroll: 0 })}

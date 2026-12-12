@@ -13,6 +13,11 @@ export function backupLabel(backup: BackupInfo, when: (value: number) => string)
     .join(' · ');
 }
 
+/** A backup that found nothing to copy still covers the workshop only until the next change is committed. */
+export function backupCovers(coveredSequence: number | undefined, sequence: number): boolean {
+  return coveredSequence !== undefined && sequence <= coveredSequence;
+}
+
 /** Two days without a backup while the workshop changes means the daily backup is not running. */
 export const STALE_BACKUP_MS = 48 * 60 * 60 * 1000;
 export function backupStale(newest: number | undefined, changed: number | undefined, now: number): boolean {

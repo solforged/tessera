@@ -61,6 +61,9 @@ export interface PickerProps<T> {
   onPendingPick?(event: KeyboardEvent): void;
   /** Extra keys on the highlighted item; return true when handled. */
   onKey?(event: KeyboardEvent, item: T | undefined): boolean;
+  /** What Home and End do in the query: move its caret, with Ctrl or ⌘ jumping to the first or last row (`caret`, the default), or
+   * jump there themselves while every chord stays the query's (`rows`, for a finder whose queries are short and lists long). */
+  homeEnd?: 'caret' | 'rows';
   /** Results are loading. Rows already shown stay, dimmed, until fresh ones arrive, and Enter waits through onPendingPick. */
   busy?: boolean;
   /** Holds the popup unplaced. By default it waits for the first moment the picker is not loading, so a list that arrives late is placed once, at its size. */
@@ -144,8 +147,13 @@ export function Picker<T>(props: PickerProps<T>) {
   });
   const move = (index: number) => {
     const items = shown().items;
-    const item = items[Math.max(0, Math.min(index, items.length - 1))];
-    if (item !== undefined) setCursor(props.key(item));
+    const at = Math.max(0, Math.min(index, items.length - 1));
+    const item = items[at];
+    if (item === undefined) return;
+    const unmoved = at === selected();
+    setCursor(props.key(item));
+    // A key that leaves the cursor where it is (Home on the first row, a page down on the last) still brings its row into view.
+    if (unmoved) setRevealRevision(value => value + 1);
   };
   // Rows of one height (`rowHeight`) mount only in and near view; padding stands in for the rest, so the list still scrolls its
   // full length, and the cursor, keys and search still run over every item. The scroll position says which rows to mount.
@@ -333,9 +341,12 @@ export function Picker<T>(props: PickerProps<T>) {
       page(event.key === 'PageDown' ? 1 : -1);
     } else if (
       (event.key === 'Home' || event.key === 'End') &&
-      (target === input ? (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey : !modified)
+      (target === input && props.homeEnd !== 'rows'
+        ? (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
+        : !modified)
     ) {
-      // Home and End edit the query's caret; with Ctrl or Cmd they jump the list.
+      // Home and End edit the query's caret; with Ctrl or Cmd they jump the list. A finder (`homeEnd="rows"`) jumps on the plain
+      // keys and leaves every chord to the caret.
       event.preventDefault();
       move(event.key === 'Home' ? 0 : count - 1);
     } else if (event.key === 'Enter') {
@@ -402,7 +413,8 @@ export function Picker<T>(props: PickerProps<T>) {
     });
   });
   // A picker placed from its natural height is a column: the room the popup is given bounds the list, which scrolls under the
-  // query. The command palette places itself and sizes to its content, so it is not one. A result list never slides over its trigger.
+  // query. The command palette places itself and sizes to its content, so it is not one; its stylesheet (find.css) bounds the list
+  // instead. A result list never slides over its trigger.
   const column = props.placement !== 'top';
   return (
     <Popup

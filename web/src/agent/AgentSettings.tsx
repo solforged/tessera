@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, createSignal, onMount } from 'solid-js';
+import { For, Show, createMemo, createSignal, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { ApiClient } from '../api/client';
 import type { ProviderInput, ProviderView } from '../api/types';
@@ -9,6 +9,7 @@ import { ListRow } from '../ui/List';
 import { isPhone } from '../ui/viewport';
 import { cancelConfirm, escapeConfirm, focusCancel } from '../settings/confirm-focus';
 import { Group } from '../settings/Group';
+import { agentProviderList } from './session';
 import './agent.css';
 
 type Protocol = ProviderView['protocol'];
@@ -46,7 +47,10 @@ const keyStays = (value: Draft) => {
 
 /** Settings › Models: the models the agent dock can use, with keys kept on this machine. */
 export function AgentSettings(props: { id: string; heading: JSX.Element; api: ApiClient }) {
-  const [saved, { mutate }] = createResource(() => props.api.agentProviders());
+  // The dock reads this same list, so a save or removal here reaches an open dock at once.
+  const models = agentProviderList(props.api);
+  const saved = models.value;
+  void models.refresh();
   const [draft, setDraft] = createSignal<Draft | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -83,7 +87,7 @@ export function AgentSettings(props: { id: string; heading: JSX.Element; api: Ap
     setError('');
     try {
       const next = await props.api.saveAgentProviders({ providers, default: fallback });
-      mutate(next);
+      models.set(next);
       return true;
     } catch (reason) {
       setError(message(reason));
@@ -362,9 +366,9 @@ export function AgentSettings(props: { id: string; heading: JSX.Element; api: Ap
             {error()}
           </p>
         </Show>
-        <Show when={saved.error}>
+        <Show when={models.error()}>
           <p class="error" role="alert">
-            {message(saved.error)}
+            {message(models.error())}
           </p>
         </Show>
         <For each={saved()?.providers}>

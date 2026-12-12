@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseTaskDate } from './date-input';
+import { filterDateError, parseTaskDate } from './date-input';
 
 describe('task date input', () => {
   const context = '2026-10-03';
@@ -286,5 +286,33 @@ describe('task date input', () => {
       expect(parseTaskDate('oct 12', invalid).ok).toBe(false);
       expect(parseTaskDate('3pm', invalid).ok).toBe(false);
     }
+  });
+});
+
+describe('date filter values', () => {
+  test('accepts the core grammar: today, day offsets, years, months and real calendar dates', () => {
+    for (const value of ['today', '-30d', '+7d', '7', '2026', '0001', '2026-02', '2028-02-29', ' 2026-10-31 '])
+      expect(filterDateError(value)).toBeNull();
+  });
+
+  test('refuses impossible dates and values outside the grammar', () => {
+    for (const value of [
+      '2026-02-30',
+      '2026-02-29',
+      '1900-02-29',
+      '2026-13-01',
+      '2026-00',
+      '2026-13',
+      '0000',
+      '0000-05',
+      '2026-1-5',
+      '12345',
+      '30d',
+      '-30',
+      '+99999999d',
+      'tomorrow',
+      'oct 12',
+    ])
+      expect(filterDateError(value)).not.toBeNull();
   });
 });

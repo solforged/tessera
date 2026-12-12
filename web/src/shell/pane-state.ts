@@ -1,6 +1,14 @@
 import { copyTaskQuery } from '../tasks/query';
 import { copyQuery } from '../table/query';
-import type { HistoryEntry, OpenTarget, PaneView, ViewState } from '../core/contract';
+import type {
+  HistoryEntry,
+  OpenTarget,
+  PaneHistory,
+  PaneSession,
+  PaneView,
+  PhoneTab,
+  ViewState,
+} from '../core/contract';
 
 export type VimMode = 'insert' | 'normal' | 'visual' | 'outline' | null;
 
@@ -21,6 +29,49 @@ export function copyView(view: ViewState): ViewState {
 export function pageIdOf(current: HistoryEntry | undefined): string | undefined {
   return current?.target.kind === 'page' ? current.target.pageId : undefined;
 }
+
+/** Whether an entry shows a page that was deleted, or reads a source that was. */
+export function showsPage(entry: HistoryEntry | undefined, gone: ReadonlySet<string>): boolean {
+  const target = entry?.target;
+  return target?.kind === 'page' ? gone.has(target.pageId) : target?.kind === 'reader' && gone.has(target.sourceId);
+}
+
+/**
+ * The entries left once deleted pages are forgotten. The index follows the current entry; when that one goes it
+ * moves to the nearest entry before it, which is where Back would have gone, else the nearest after, else -1.
+ */
+function forgetEntries(history: PaneHistory, gone: ReadonlySet<string>): PaneHistory {
+  const entries = history.entries.filter(entry => !showsPage(entry, gone));
+  if (entries.length === history.entries.length) return history;
+  const through = history.entries.slice(0, history.index + 1).filter(entry => !showsPage(entry, gone)).length;
+  return { entries, index: entries.length ? Math.max(through - 1, 0) : -1 };
+}
+
+/**
+ * A session whose Back, Forward and parked phone tabs keep no entry for a deleted page. A pane that was showing one
+ * lands where Back would have gone and takes a new generation to redraw; with nothing left its stack is empty, for the
+ * caller to fill. A session that never held one comes back as it is, and one that held them away from its current
+ * entry keeps its generation, so its pane does not redraw.
+ */
+export function forgetPages(session: PaneSession, gone: ReadonlySet<string>): PaneSession {
+  const live = forgetEntries(session, gone);
+  const tabs: Partial<Record<PhoneTab, PaneHistory>> = {};
+  let changed = live !== session;
+  for (const [tab, history] of Object.entries(session.tabs ?? {}) as [PhoneTab, PaneHistory][]) {
+    const kept = forgetEntries(history, gone);
+    changed ||= kept !== history;
+    if (kept.entries.length) tabs[tab] = kept;
+  }
+  if (!changed) return session;
+  return {
+    ...session,
+    entries: live.entries,
+    index: live.index,
+    generation: session.generation + (live.entries[live.index] === session.entries[session.index] ? 0 : 1),
+    ...(session.tabs ? { tabs } : {}),
+  };
+}
+
 /** Header and tab text for panes that are not pages. */
 export function paneLabel(target: OpenTarget | undefined): string {
   if (target?.kind === 'field') return 'Fields';

@@ -112,11 +112,11 @@ opens one beside. The opened book keeps a quiet current-page marker.
 A row menu offers Read or Continue reading, Mark as reading, finished or
 abandoned, Return to inbox, Export and Delete….
 
-Delete asks once for all the chosen sources, removes their pages and highlights,
-moves any pane showing or reading one to another page, and offers Undo in the
-toast (`2 sources deleted`). Undo puts them back in the list without leaving the
-Library. Delete source… on a source page works the same, and its undo reopens
-the page.
+Delete asks once for all the chosen sources, then removes their pages and
+highlights. A pane showing or reading a deleted source returns to the previous
+destination in its history when possible. Undo in the toast (`2 sources deleted`)
+puts them back in the list without leaving the Library. Delete source… on a
+source page works the same, and its undo reopens the page.
 
 ### List and shelf
 

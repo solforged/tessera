@@ -43,7 +43,12 @@ export function readingSources(page: PageView, template: TodayTemplate): string[
   });
 }
 
-/** The newest lines written into today's sections, newest first; section headings, field subtrees and Reading's source rows are not lines. */
+/**
+ * The newest lines written into today's sections, newest first; section headings, field subtrees and Reading's source
+ * rows are not lines. Notes has no heading, so its lines are the journal's own direct rows: not headings, tasks,
+ * source references or anything nested under them. A Notes row reused from a blank keeps its old creation time, so
+ * Notes rows rank by when they were last written (`updated_at`); section lines rank by `created_at`.
+ */
 export function recentCaptures(
   page: PageView,
   template: TodayTemplate,
@@ -69,6 +74,15 @@ export function recentCaptures(
     }
     return false;
   };
+  const notes = template.sections.some(value => value.id === 'notes' && value.on);
+  const tasks = new Set(page.capabilities?.filter(value => value.task).map(value => value.block_id));
+  const inNotes = (block: Block) =>
+    notes &&
+    block.parent_id === page.root.id &&
+    block.heading === null &&
+    !tasks.has(block.id) &&
+    !readingRowSource(block.text);
+  const rank = (block: Block) => (inSection(block) ? block.created_at : Math.max(block.created_at, block.updated_at));
   return page.rows
     .map(({ block }) => block)
     .filter(
@@ -78,9 +92,9 @@ export function recentCaptures(
         !headings.has(block.id) &&
         !(readingRowSource(block.text) && headings.get(block.parent_id ?? '') === 'reading') &&
         !inField(block) &&
-        inSection(block),
+        (inSection(block) || inNotes(block)),
     )
-    .sort((a, b) => b.created_at - a.created_at)
+    .sort((a, b) => rank(b) - rank(a))
     .slice(0, limit);
 }
 

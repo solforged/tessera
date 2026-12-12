@@ -46,7 +46,13 @@ export function TableAttributeValue(props: {
                       text={
                         props.today && props.field?.kind === 'date' && /^\d{4}-\d{2}-\d{2}/.test(value.text)
                           ? (proseDate(value.text.slice(0, 10), props.today) ?? value.text)
-                          : preview(value.text, expanded)
+                          : preview(
+                              // A stored key reads as the option's supplied name (a tag's type ID as its name); the key stays the identity.
+                              (choice()
+                                ? props.field?.options?.find(option => option.id === value.text)?.text
+                                : undefined) ?? value.text,
+                              expanded,
+                            )
                       }
                       workshop={props.workshop}
                       interactive={false}

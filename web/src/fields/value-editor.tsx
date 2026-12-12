@@ -7,7 +7,7 @@ import { Icon } from '../ui/Icon';
 import { Picker } from '../ui/Picker';
 import type { PopupAnchor } from '../ui/Popup';
 import { RelationPicker } from './RelationPicker';
-import { choiceRows } from './value-options';
+import { choiceRows, optionKey } from './value-options';
 import type { ChoiceRow } from './value-options';
 import { fieldLabel, partialDatePlaceholder } from './kinds';
 import './fields.css';
@@ -163,14 +163,14 @@ export function ValueEditor(props: {
 }) {
   const [query, setQuery] = createSignal('');
   const [busy, setBusy] = createSignal(false);
-  const rows = createMemo(() => choiceRows(props.field.options, query()));
   const current = createMemo(
     () =>
       fieldEntryId(props.text) ??
       (props.field.kind === 'choice'
-        ? props.field.options.find(option => option.text.trim().toLowerCase() === props.text.trim().toLowerCase())?.id
+        ? props.field.options.find(option => optionKey(option.text) === optionKey(props.text))?.id
         : undefined),
   );
+  const rows = createMemo(() => choiceRows(props.field.options, query(), current()));
   async function choose(row: ChoiceRow) {
     if (busy()) return;
     setBusy(true);
@@ -215,6 +215,9 @@ export function ValueEditor(props: {
               <>
                 <Icon name={row.option.id === current() ? 'check' : 'bullet'} />
                 <span class="picker-text">{row.option.text}</span>
+                <Show when={row.duplicate}>
+                  {twin => <span class="picker-meta">{`Same name · ${twin().place} of ${twin().count}`}</span>}
+                </Show>
                 <Show when={row.option.id === current()}>
                   <span class="picker-meta">Current</span>
                 </Show>

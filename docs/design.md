@@ -876,8 +876,10 @@ and date pickers keep their actions visible while their body scrolls.
 
 - Enter opens or creates in the invoking pane; passages and highlights open at
   their place in the [reader](surfaces/reader.md), and ⌘Enter opens beside.
-  Enter during a pending search waits for that query's results; editing the
-  query, changing scope or closing cancels that intent.
+  If the window is too narrow for another pane, Find explains why and keeps
+  the query open without opening or creating a note. Enter during a pending
+  search waits for that query's results. Editing the query, changing scope
+  or closing cancels that intent.
 - Arrows select and Escape closes. Only plain Home and End select the first and
   last result; modified chords retain native query editing. Scope chips return
   focus to the query. Creation errors keep the entered title intact.
@@ -920,8 +922,9 @@ Command mode starts with Go to:
 followed by each workshop type's index and table. The period commands open
 today's journal with its corresponding inline ledger, not an agenda period. ⌘
 opens these destinations beside. The query stays visible while the longer
-command list scrolls. Navigation, This atom, View and Editing retain their
-existing commands and shortcut hints below.
+command list scrolls. Page Up and Page Down move by a screen of commands.
+Home and End select the first and last command without leaving command mode.
+Navigation, This atom, View and Editing follow with their shortcut hints.
 
 Create groups New atom, New question (⌥⌘N), New project, New task, New card, Add
 source and Add to today (⌘E), plus New {kind} for every page kind in the slip's
@@ -1547,13 +1550,13 @@ bare `#word` tag, both delete one character.
   The pane retains the preferred column through shorter rows and editor remounts
   until another key, a pointer action or a text edit resets it. Escape keeps the
   caret offset so the next Enter or `i` resumes there.
-- Indent, outdent and move act on the selection's roots with their subtrees,
-  never leave the zoomed subtree, and are silent no-ops without a history entry
-  at a boundary (no previous sibling, top level, first or last sibling). Outdent
-  lifts each selected root relative to its own parent and leaves the following
-  siblings under that parent. Move up and Move down require roots with the same
-  parent; unavailable menu commands say why, and their chords do nothing. A
-  multi-row selection survives the command and its undo or redo.
+- Indent, Outdent, Move up and Move down act on the selection's roots with
+  their subtrees. None can move the zoomed root or leave its subtree. At a
+  boundary the menu explains why the command is unavailable. Its shortcut
+  does nothing and adds no history entry. Outdent lifts each selected root
+  relative to its own parent and leaves the following siblings under that
+  parent. Move up and Move down require roots with the same parent. A multi-row
+  selection survives the command and its undo or redo.
 - Outdenting a single empty, childless todo without planning facts, as Enter
   leaves after a task, keeps it a todo only when it lands below a task. Below a
   plain line it becomes a plain line in the same undo step, so a heading typed
@@ -1906,6 +1909,7 @@ desktop windows keep the docked sheet and its Close word.
 - **Picker:** an input on top and 28 px rows below. Arrows move, Page Up and
   Page Down move a page of rows, Enter picks, typing filters, the mouse hovers
   to highlight. Home and End edit the query; with Ctrl or ⌘ they jump the list.
+  Find and Commands reverse this: plain Home and End jump the list.
   Rows and the cursor survive a refresh: the list dims instead of blanking, the
   cursor stays on the same row, and a new query starts at its first result.
   Chips before the input show steps already chosen. Optional apparatus section

@@ -4,8 +4,8 @@ import { createApi } from '../api/client';
 import { freePort, startService, type WorkshopService } from '../testing/service';
 import { createWorkshopClient } from '../workflows/workshop';
 import type { Workshop } from '../workflows/workshop';
-import type { EditResult, PageDocument } from './contract';
-import { boundaryDeletion } from './outline-mechanics';
+import type { Edit, EditResult, PageDocument } from './contract';
+import { boundaryDeletion, treeMoves, type TreeCommand } from './outline-mechanics';
 import {
   editingDepth,
   inlineFieldValues,
@@ -305,6 +305,58 @@ test('tree move history preserves the row selection anchor and head', async () =
   expect(doc.redo()).toEqual(at);
   expect(doc.outline.children(first)).toEqual([b, c]);
   await client.flush();
+});
+
+test('tree commands are unavailable exactly where their edit changes nothing, including zoom boundaries', async () => {
+  const { client, doc, first, pageId } = await fixture('Top');
+  const a = insert(doc, first, null, 'a');
+  const b = insert(doc, first, a, 'b');
+  const c = insert(doc, b, null, 'c');
+  const d = insert(doc, first, b, 'd');
+  const other = insert(doc, pageId, first, 'Other');
+  await client.flush();
+  const commands: TreeCommand[] = ['indent', 'outdent', 'up', 'down'];
+  const cases: [name: string, ids: string[], zoomRoot: string | null, unavailable: TreeCommand[]][] = [
+    ['first top-level row', [first], null, ['indent', 'outdent', 'up']],
+    ['last top-level row', [other], null, ['outdent', 'down']],
+    ['first child', [a], null, ['indent', 'up']],
+    ['last child', [d], null, ['down']],
+    ['only child', [c], null, ['indent', 'up', 'down']],
+    ['first siblings together', [a, b], null, ['indent', 'up']],
+    ['mixed parents cannot move up or down', [c, d], null, ['indent', 'up', 'down']],
+    ['mixed parents still indent and outdent', [d, other], null, ['up', 'down']],
+    ['zoom root', [first], first, ['indent', 'outdent', 'up', 'down']],
+    ['direct child first in zoom', [a], first, ['indent', 'outdent', 'up']],
+    ['direct child last in zoom', [d], first, ['outdent', 'down']],
+    ['grandchild in zoom', [c], first, ['indent', 'up', 'down']],
+    ['direct children together in zoom', [a, b], first, ['indent', 'outdent', 'up']],
+    ['nested zoom root', [b], b, ['indent', 'outdent', 'up', 'down']],
+    ['only child of a nested zoom root', [c], b, ['indent', 'outdent', 'up', 'down']],
+  ];
+  for (const [name, ids, zoomRoot, unavailable] of cases) {
+    const edits: Record<TreeCommand, Edit> = {
+      indent: { kind: 'indent', ids, zoomRoot },
+      outdent: { kind: 'outdent', ids, zoomRoot },
+      up: { kind: 'move', ids, direction: 'up', zoomRoot },
+      down: { kind: 'move', ids, direction: 'down', zoomRoot },
+    };
+    const blocked: TreeCommand[] = [];
+    const moved: TreeCommand[] = [];
+    for (const command of commands) {
+      if (treeMoves(doc, command, ids, zoomRoot).reason) blocked.push(command);
+      const before = JSON.stringify(snapshot(doc));
+      success(doc.edit(edits[command]));
+      if (JSON.stringify(snapshot(doc)) === before) continue;
+      moved.push(command);
+      doc.undo();
+      await client.flush();
+    }
+    expect([name, blocked, moved]).toEqual([
+      name,
+      unavailable,
+      commands.filter(command => !unavailable.includes(command)),
+    ]);
+  }
 });
 
 test('Enter after a parent inserts its first child and restores exact caret through history', async () => {

@@ -14,6 +14,8 @@ import type { MenuItem, MenuPaletteButton } from '../ui/Menu';
 import type { IconName } from '../ui/Icon';
 import { openContextMenu } from '../ui/context-menu';
 import { textTokens } from '../document/text-tokens';
+import { treeMoves } from '../document/outline-mechanics';
+import type { TreeCommand } from '../document/outline-mechanics';
 import type { OutlineContext } from './context';
 import { insertCard, makeCloze as wrapCloze } from './card-insert';
 import type { InsertCardKind } from './card-insert';
@@ -460,13 +462,8 @@ export function createOutlineCommands(
       ],
     });
   }
-  const moveReason = () => {
-    const ids = roots();
-    const parent = ids[0] ? doc.outline.parentOf(ids[0]) : null;
-    return ids.some(id => doc.outline.parentOf(id) !== parent)
-      ? 'Select notes with the same parent to move them up or down.'
-      : undefined;
-  };
+  /** Tree commands are unavailable exactly where their edits would change nothing; the edits ask `treeMoves` too. */
+  const treeReason = (command: TreeCommand) => () => treeMoves(doc, command, roots(), zoom()).reason;
   const commandsFor = (selected = context.selected): Command[] => [
     {
       id: 'copy-page-reference',
@@ -803,6 +800,7 @@ export function createOutlineCommands(
       title: 'Indent notes',
       section: 'Outline',
       keys: ['Tab', '>>'],
+      disabledReason: treeReason('indent'),
       run: () => apply({ kind: 'indent', ids: roots() }),
     },
     {
@@ -810,6 +808,7 @@ export function createOutlineCommands(
       title: 'Outdent notes',
       section: 'Outline',
       keys: ['⇧Tab', '<<'],
+      disabledReason: treeReason('outdent'),
       run: () => apply({ kind: 'outdent', ids: roots() }),
     },
     {
@@ -817,7 +816,7 @@ export function createOutlineCommands(
       title: 'Move notes up',
       section: 'Outline',
       keys: ['⌥↑'],
-      disabledReason: moveReason,
+      disabledReason: treeReason('up'),
       run: () => apply({ kind: 'move', ids: roots(), direction: 'up' }),
     },
     {
@@ -825,7 +824,7 @@ export function createOutlineCommands(
       title: 'Move notes down',
       section: 'Outline',
       keys: ['⌥↓'],
-      disabledReason: moveReason,
+      disabledReason: treeReason('down'),
       run: () => apply({ kind: 'move', ids: roots(), direction: 'down' }),
     },
     { id: 'move-to-page', title: 'Move to note…', section: 'Outline', run: () => context.openMoveToPage() },

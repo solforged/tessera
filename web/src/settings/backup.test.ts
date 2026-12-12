@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { BackupInfo } from '../api/types';
-import { STALE_BACKUP_MS, backupLabel, backupStale } from './backup';
+import { STALE_BACKUP_MS, backupCovers, backupLabel, backupStale } from './backup';
 
 const backup: BackupInfo = {
   path: '/store/id/stamp',
@@ -16,6 +16,12 @@ test('a backup line names its time, what it came before and its files', () => {
   expect(backupLabel(backup, when)).toBe('at 1000 · 2 files');
   expect(backupLabel({ ...backup, safety: 'update', object_count: 1 }, when)).toBe('at 1000 · before update · 1 file');
   expect(backupLabel({ ...backup, safety: 'restore', object_count: 0 }, when)).toBe('at 1000 · before restore');
+});
+
+test('an unchanged backup stops covering the workshop at the next committed change', () => {
+  expect(backupCovers(7, 7)).toBe(true);
+  expect(backupCovers(7, 8)).toBe(false);
+  expect(backupCovers(undefined, 8)).toBe(false);
 });
 
 test('a backup is stale only when the workshop changed after it and two days have passed', () => {

@@ -316,8 +316,16 @@ export function queriesEqual(left: Query, right: Query): boolean {
     left.sort.every((key, index) => sameSort(key, right.sort[index]!) && key.direction === right.sort[index]!.direction)
   );
 }
-function sameSort(left: Pick<SortKey, 'by' | 'field'>, right: Pick<SortKey, 'by' | 'field'>): boolean {
-  return left.by === right.by && left.field === right.field;
+/** Title is one sort key whether it arrives as `by: 'title'` (column header) or as the `@title` field (Sort menu). */
+function isTitleSort(key: Pick<SortKey, 'by' | 'field'>): boolean {
+  return key.by === 'title' || (key.by === 'field' && key.field === '@title');
+}
+export function sameSort(left: Pick<SortKey, 'by' | 'field'>, right: Pick<SortKey, 'by' | 'field'>): boolean {
+  return (isTitleSort(left) && isTitleSort(right)) || (left.by === right.by && left.field === right.field);
+}
+/** The sort key a field stands for: the title field is the title key. */
+export function fieldSortKey(fieldId: string): Pick<SortKey, 'by' | 'field'> {
+  return fieldId === '@title' ? { by: 'title', field: null } : { by: 'field', field: fieldId };
 }
 export function sortLabel(key: SortKey, fields: readonly FieldDefinition[], names?: Record<string, string>): string {
   const definition = key.by === 'field' ? fields.find(field => field.id === key.field) : undefined;
@@ -366,14 +374,21 @@ export function filterLabel(
 /** Adding a sort keeps the first key primary; choosing it again changes only its direction. */
 export function chooseSort(query: Query, key: Pick<SortKey, 'by' | 'field'>, direction?: SortKey['direction']): Query {
   const existing = query.sort.find(candidate => sameSort(candidate, key));
-  const next = { ...key, direction: direction ?? (existing?.direction === 'asc' ? 'desc' : 'asc') };
+  const next = { ...(existing ?? key), direction: direction ?? (existing?.direction === 'asc' ? 'desc' : 'asc') };
+  // A key sorted twice already (equivalent title spellings) keeps only its first, highest-priority entry.
   return {
     ...query,
-    sort: existing ? query.sort.map(candidate => (sameSort(candidate, key) ? next : candidate)) : [...query.sort, next],
+    sort: existing
+      ? query.sort.flatMap(candidate =>
+          !sameSort(candidate, key) ? [candidate] : candidate === existing ? [next] : [],
+        )
+      : [...query.sort, next],
   };
 }
+/** Removes the key at `index` along with any equivalent key, so a second Title entry cannot take over. */
 export function removeSort(query: Query, index: number): Query {
-  return { ...query, sort: query.sort.filter((_, position) => position !== index) };
+  const removed = query.sort[index];
+  return { ...query, sort: query.sort.filter(key => !removed || !sameSort(key, removed)) };
 }
 export function addFilter(query: Query, filter: Filter): Query {
   return {

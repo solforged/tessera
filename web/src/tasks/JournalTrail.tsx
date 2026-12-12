@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup } from 'solid-js';
 import type { WorkshopClient } from '../document/contract';
 import { Button } from '../ui/Button';
 import { shiftCalendarDate } from './week-calendar';
@@ -47,10 +47,40 @@ export function JournalTrail(props: {
   const triggers = new Map<Period, HTMLButtonElement>();
   const [written, setWritten] = createSignal<ReadonlySet<string>>(new Set());
   const [writtenError, setWrittenError] = createSignal('');
+  // One bounded read serves the open ledger. A committed change while it is in flight may predate the write, so it
+  // marks the result stale and one more read follows; a change that lands between reads starts the next at once.
+  let writtenRange: readonly [string, string] | undefined;
+  let writtenRead: AbortController | undefined;
+  let writtenStale = false;
+  function readWritten() {
+    if (!writtenRange) return;
+    const [from, to] = writtenRange;
+    const controller = new AbortController();
+    writtenRead = controller;
+    writtenStale = false;
+    setWrittenError('');
+    void props.workshop.api
+      .writtenJournalDates(from, to, controller.signal)
+      .then(value => {
+        if (!controller.signal.aborted) setWritten(new Set(value));
+      })
+      .catch(reason => {
+        if (!controller.signal.aborted)
+          setWrittenError(`Could not load written days: ${reason instanceof Error ? reason.message : String(reason)}`);
+      })
+      .finally(() => {
+        if (writtenRead !== controller) return;
+        writtenRead = undefined;
+        if (writtenStale) readWritten();
+      });
+  }
   createEffect(() => {
     const open = ledger();
     props.workshop.changed('pages');
+    writtenRead?.abort();
+    writtenRead = undefined;
     if (!open) {
+      writtenRange = undefined;
       setWritten(new Set<string>());
       setWrittenError('');
       return;
@@ -66,19 +96,19 @@ export function JournalTrail(props: {
           ).flatMap(date =>
             journalMonthGrid(date).flatMap(row => row.days.filter((day): day is string => day !== null)),
           );
-    const controller = new AbortController();
-    setWrittenError('');
-    void props.workshop.api
-      .writtenJournalDates(dates[0]!, dates[dates.length - 1]!, controller.signal)
-      .then(value => {
-        if (!controller.signal.aborted) setWritten(new Set(value));
-      })
-      .catch(reason => {
-        if (!controller.signal.aborted)
-          setWrittenError(`Could not load written days: ${reason instanceof Error ? reason.message : String(reason)}`);
-      });
-    onCleanup(() => controller.abort());
+    writtenRange = [dates[0]!, dates[dates.length - 1]!];
+    readWritten();
   });
+  // Typing in an existing journal root changes no workshop-wide topic, so each committed change refreshes the marks.
+  createEffect(
+    on(props.workshop.lastChange, change => {
+      if (!change || !writtenRange) return;
+      if (!change.blocks.length && !change.removed.length && !change.pages?.length) return;
+      if (writtenRead) writtenStale = true;
+      else readWritten();
+    }),
+  );
+  onCleanup(() => writtenRead?.abort());
   // The trail names the period being inspected: drilling into another week or month moves its labels with the ledger.
   const focus = () => ledger()?.date ?? props.date;
   const quarter = createMemo(() => journalQuarter(focus()));

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { IndexKind } from '../api/types';
-import { eyebrowNamesTag, indexKindTarget, kindLabel, noteKindIcon } from './kinds';
+import { eyebrowNamesTag, indexKindList, indexKindTarget, kindLabel, noteKindIcon } from './kinds';
 
 const kind = (over: Partial<IndexKind> = {}): IndexKind => ({
   key: 'type:1',
@@ -47,6 +47,20 @@ test('a title tag for a kind the eyebrow names is not repeated, by page for a ca
   expect(eyebrowNamesTag(eyebrow, { id: 'missing-page', value: 'Concept' })).toBe(false);
   expect(eyebrowNamesTag(eyebrow, { value: 'stoic' })).toBe(false);
   expect(eyebrowNamesTag(undefined, { id: 'concept-page', value: 'concept' })).toBe(false);
+});
+
+test('an explicit Open list lands in List except for tag-only kinds', () => {
+  expect(indexKindList(kind({ key: 'concept', name: 'Concept', plural: 'Concepts', type_id: 'c', count: 2 }))).toEqual({
+    kind: 'index',
+    key: 'concept',
+  });
+  const group = { key: 'group', name: 'Group', plural: 'Groups', type_id: 'g' };
+  // Used, unused and tagged-only Groups: only the last has no notes to list, so its button says "Open table".
+  expect(indexKindList(kind({ ...group, count: 3, tagged_block_count: 0 }))).toEqual({ kind: 'index', key: 'group' });
+  expect(indexKindList(kind({ ...group, count: 3, tagged_block_count: 2 }))).toEqual({ kind: 'index', key: 'group' });
+  expect(indexKindList(kind({ ...group, count: 0, tagged_block_count: 0 }))).toEqual({ kind: 'index', key: 'group' });
+  expect(indexKindList(kind({ ...group, count: 0, tagged_block_count: 2 })).kind).toBe('table');
+  expect(indexKindList(kind({ tagged_block_count: 7 })).kind).toBe('table');
 });
 
 test('structured and work kinds default to Table while editorial directories default to List', () => {

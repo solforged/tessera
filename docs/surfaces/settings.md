@@ -83,8 +83,9 @@ apparatus until it reloads. Commands lists available workshops as
 One intro sentence explains daily and pre-update backups, unchanged-backup
 skipping and retention. The Database and files row shows the last backup time,
 count and store size in mono, with Back up now at the right. If nothing changed,
-its status says so. A failed automatic backup adds a `--danger` line with its
-time and reason until a later backup succeeds. Without one, the line warns when
+its status says so until the next saved change. A failed automatic backup adds
+a `--danger` line with its time and reason until a later backup succeeds.
+Without one, the line warns when
 the workshop changed after its newest backup and that backup is more than two
 days old.
 
@@ -211,7 +212,8 @@ summary, then the actor and ISO time in mono and the page as a quiet link that
 turns gilt on hover. The actor reads You for this person's windows, Agent for
 agents, the device name for synced changes, Another device for a device this
 side no longer knows, and the client name otherwise. Undo waits for hover where
-there is hover; Show more fetches the next fifty. An undone change reads muted,
+there is hover. Show more fetches the next fifty. When a new change arrives
+while you read older entries, History keeps your place. An undone change reads muted,
 with Undone in place of the button. An undo entry reads `Undid: <summary>` of
 the change it undid, or `Redid:` when it undid an undo. A refused undo shows its
 reason inline.

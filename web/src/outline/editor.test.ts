@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Compartment, EditorState } from '@codemirror/state';
 import {
   PendingEditorRange,
+  aliasBackspace,
   emphasisChange,
   fieldDraftDecorations,
   fieldEntryExtension,
@@ -230,6 +231,22 @@ describe('editor reference decorations', () => {
     expect(decorations('[[one]] [[two]]', 3)).toEqual([{ from: 8, to: 15, label: 'two' }]);
     expect(decorations('[[one]] [[two]]', 11)).toEqual([{ from: 0, to: 7, label: 'one' }]);
   });
+  test('a stable target reads as its title while its alias is edited, and its ID never shows', () => {
+    const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    const text = `See [[${id}|the new sink|3.12]] now`;
+    const alias = 4 + 2 + id.length + 1;
+    const closer = text.indexOf(']]');
+    const titles = { [id]: 'Kitchen renovation' };
+    // Only the hidden `[[id|` is replaced; the caret anywhere in the alias, locator or closer keeps it a title.
+    for (const head of [alias, alias + 7, closer, closer + 1])
+      expect(decorations(text, head, titles)).toEqual([{ from: 4, to: alias, label: '[[Kitchen renovation|' }]);
+    // Stepping over the closer restores the alias label; a title still loading never falls back to the ID.
+    expect(decorations(text, closer + 2, titles)).toEqual([{ from: 4, to: closer + 2, label: 'the new sink' }]);
+    expect(decorations(text, alias, {})[0]?.label).toBe('[[…|');
+    // Inside the ID, with no alias, or by title, the source is the text being edited.
+    for (const raw of [`See [[${id}|abc]] now`, `See [[${id}]] now`, 'See [[Kitchen renovation|abc]] now'])
+      expect(decorations(raw, 12, titles)).toEqual([]);
+  });
   test('keeps token endpoints atomic in prose', () => {
     for (const head of [4, 14])
       expect(decorations('See [[author]]', head, { author: 'Author' })).toEqual([{ from: 4, to: 14, label: 'Author' }]);
@@ -288,6 +305,33 @@ describe('editor reference decorations', () => {
     });
     expect(exposed).toEqual([]);
   });
+});
+
+test('Backspace right after an alias target never deletes into its hidden ID', () => {
+  const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const alias = 4 + 2 + id.length + 1;
+  const edit = (text: string, head: number, from: number, userEvent?: string) =>
+    EditorState.create({ doc: text, selection: { anchor: head }, extensions: aliasBackspace }).update({
+      changes: { from, to: head },
+      selection: { anchor: from },
+      userEvent,
+    }).state;
+  // An empty alias gives up its separator and the caret leaves the reference, which reads as its title again.
+  const empty = edit(`See [[${id}|]] x`, alias, alias - 1, 'delete');
+  expect(empty.doc.toString()).toBe(`See [[${id}]] x`);
+  expect(empty.selection.main.head).toBe(4 + 2 + id.length + 2);
+  // Otherwise the alias keeps its text and the caret steps in front of the reference, however the deletion arrives.
+  for (const [from, userEvent] of [
+    [alias - 1, 'delete'],
+    [4, 'delete.backward'],
+  ] as const) {
+    const kept = edit(`See [[${id}|abc]] x`, alias, from, userEvent);
+    expect(kept.doc.toString()).toBe(`See [[${id}|abc]] x`);
+    expect(kept.selection.main.head).toBe(4);
+  }
+  // Deleting inside the alias and saved-text rewrites stay ordinary.
+  expect(edit(`See [[${id}|abc]] x`, alias + 2, alias + 1, 'delete').doc.toString()).toBe(`See [[${id}|ac]] x`);
+  expect(edit(`See [[${id}|abc]] x`, alias, alias - 1).doc.toString()).toBe(`See [[${id}abc]] x`);
 });
 
 /** Types `keys` one character at a time, as the input handler would, and marks the caret with `|`. */

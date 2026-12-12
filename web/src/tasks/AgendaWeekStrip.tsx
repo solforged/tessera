@@ -22,10 +22,10 @@ function stripModels(
   dates: readonly (string | null)[],
   rows: readonly TaskRow[],
   today: string,
-  overdueToday: number,
+  overdueToday: readonly Pick<TaskRow, 'source'>[],
   phone: boolean,
 ): StripDayModel[] {
-  const counts = stripDays(rows, today, phone ? 0 : overdueToday);
+  const counts = stripDays(rows, today, phone ? [] : overdueToday);
   return dates.map(date => {
     const day = date ? new Date(`${date}T12:00:00Z`) : null;
     const weekday = day?.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }) ?? '';
@@ -100,12 +100,12 @@ export function AgendaWeekStrip(props: {
   date: string;
   today: string;
   rows: readonly TaskRow[];
-  overdueToday?: number;
+  overdueToday?: readonly Pick<TaskRow, 'source'>[];
   loading: boolean;
   disabled?: boolean;
   onSelect(date: string): void;
 }) {
-  const days = createMemo(() => stripModels(props.dates, props.rows, props.today, props.overdueToday ?? 0, false));
+  const days = createMemo(() => stripModels(props.dates, props.rows, props.today, props.overdueToday ?? [], false));
   return (
     <nav class="agenda-week-strip" aria-label="Week days" aria-busy={props.loading}>
       <For each={days()}>
@@ -208,7 +208,7 @@ export function AgendaDayStrip(props: {
               }),
               props.rows,
               props.today,
-              0,
+              [],
               true,
             ),
           );

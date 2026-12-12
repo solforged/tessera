@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { FieldDefinition } from '../api/types';
-import { fieldValueProblem, guessFieldKind } from './value-reading';
+import type { Block, Reading } from '../api/types';
+import { fieldValueProblem, guessFieldKind, readingLabel } from './value-reading';
 
 const field = (kind: FieldDefinition['kind']): FieldDefinition => ({
   id: 'field',
@@ -63,5 +64,20 @@ describe('first-value kind guesses', () => {
     expect(guessFieldKind('https://example.com/a')).toBe('url');
     for (const text of ['calm', '4 stars', 'yes', '[[A title]]', `see [[${id}]]`, 'c. 1340s'])
       expect(guessFieldKind(text)).toBeNull();
+  });
+});
+
+describe('reading labels', () => {
+  const id = '01M4W27DSHYJGWZF9VHNQBM1A0';
+  const lookup = (target: string) => () => (target === id ? ({ id, text: 'Hana', kind: 'page' } as Block) : null);
+  const text = (value: string): Reading => ({ ok: true, value, target: null });
+  test('show linked labels for text readings, leaving unlinked values and other kinds as read', () => {
+    expect(readingLabel(text(`Call [[${id}]] and [[${id}|Mum]]`), lookup)).toBe('Call Hana and Mum');
+    expect(readingLabel(text('Plain'), lookup)).toBe('Plain');
+    expect(readingLabel({ ok: true, value: 4, target: null }, lookup)).toBe('4');
+    expect(readingLabel({ ok: true, value: { from: 1300, through: null } as never, target: null }, lookup)).toBe(
+      '1300 to ?',
+    );
+    expect(readingLabel({ ok: false, problem: 'not a number' }, lookup)).toBe('not a number');
   });
 });

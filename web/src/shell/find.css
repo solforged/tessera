@@ -223,6 +223,24 @@
     }
   }
 
+  /* Commands, and a Find typed into that frame, take their rows' height up to the room Find has; past it the list scrolls under the
+     query, so the cursor row can always be brought into view and a page is what shows. The bound is fixed, as Find's is, not the
+     height the popup last measured, which a list squeezed into it could never outgrow. */
+  @media not all and (max-width: 599px) and (pointer: coarse) {
+    .palette:not(.palette-search) {
+      display: flex;
+      flex-direction: column;
+      max-height: min(560px, calc(var(--visual-viewport-height, 100dvh) - 96px));
+    }
+    .palette:not(.palette-search) > :not(.picker-list) {
+      flex: none;
+    }
+    .palette:not(.palette-search) > .picker-list {
+      flex: 0 1 auto;
+      min-height: 0;
+    }
+  }
+
   /* Light: gilt text on its own gilt wash is 3.0 to 3.8:1; the matched word keeps the wash and takes the ink (9.9:1). Dark's gilt text clears 4.5. */
   :root[data-theme="light"] .palette-search mark {
     color: var(--text);

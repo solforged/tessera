@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { Backups, WorkshopInfo } from '../api/types';
 import { DEMO, EMBEDDED, MOBILE } from '../core/mode';
@@ -11,7 +11,7 @@ import { Picker } from '../ui/Picker';
 import { isPhone, matchesReducedMotion } from '../ui/viewport';
 import { setThemePreference, themePreference } from '../ui/theme';
 import { size, sync } from '../sync/state';
-import { backupLabel, backupStale } from './backup';
+import { backupCovers, backupLabel, backupStale } from './backup';
 import { cancelConfirm, escapeConfirm, focusCancel } from './confirm-focus';
 import { HubDevices, PhoneDevices } from './DevicesSection';
 import { BrowserBackups } from './BrowserBackups';
@@ -109,8 +109,9 @@ export function SettingsPane(props: {
   const [removingBackups, setRemovingBackups] = createSignal(false);
   const [restoringBackup, setRestoringBackup] = createSignal(false);
   const [confirmBackup, setConfirmBackup] = createSignal<string | null>(null);
-  // Back up now with nothing changed since the newest backup makes none; the status says so.
-  const [unchanged, setUnchanged] = createSignal(false);
+  // Back up now with nothing changed since the newest backup makes none; the status says so until the next change.
+  const [unchangedAt, setUnchangedAt] = createSignal<number | undefined>();
+  const unchanged = () => backupCovers(unchangedAt(), props.workshop.changeSequence());
   const backupBusy = () => backingUp() || removingBackups() || restoringBackup();
   const confirmTrigger = () => (confirmBackup()?.startsWith('restore:') ? 'restore' : 'delete');
   const cancelBackup = (from: Element) => cancelConfirm(from, confirmTrigger(), () => setConfirmBackup(null));
@@ -134,6 +135,7 @@ export function SettingsPane(props: {
     setError('');
     try {
       updateBackups(await remove());
+      setUnchangedAt(undefined);
       setConfirmBackup(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -145,11 +147,13 @@ export function SettingsPane(props: {
     if (backupBusy()) return;
     setBackingUp(true);
     setError('');
-    setUnchanged(false);
+    setUnchangedAt(undefined);
+    // A change committed while the backup runs may not be in it, so only the sequence seen before it starts is covered.
+    const covered = props.workshop.changeSequence();
     try {
       const result = await props.workshop.api.createBackup();
       updateBackups(result.backups);
-      setUnchanged(!result.created);
+      setUnchangedAt(result.created ? undefined : covered);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -171,6 +175,9 @@ export function SettingsPane(props: {
     }
   };
   const [workshopPath, setWorkshopPath] = createSignal('');
+  // A typed name that fails to open is explained beside the field, where it can be corrected.
+  const [openError, setOpenError] = createSignal('');
+  let pathInput: HTMLInputElement | undefined;
   const [forgetting, setForgetting] = createSignal<string | null>(null);
   const report = (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason));
   // A typed name or path goes by its last folder name while it opens.
@@ -181,6 +188,18 @@ export function SettingsPane(props: {
   ) => {
     setError('');
     void openWorkshop(props.workshop, path, create, label).catch(report);
+  };
+  const openTyped = (create: boolean) => {
+    const path = workshopPath().trim();
+    if (!path) return;
+    setError('');
+    setOpenError('');
+    void openWorkshop(props.workshop, path, create, workshopName(path.split('/').filter(Boolean).at(-1) ?? path)).catch(
+      reason => {
+        setOpenError(reason instanceof Error ? reason.message : String(reason));
+        pathInput?.focus();
+      },
+    );
   };
   const forget = async (path: string) => {
     if (forgetting()) return;
@@ -206,6 +225,28 @@ export function SettingsPane(props: {
     [],
   );
   let region!: HTMLDivElement;
+  let main!: HTMLDivElement;
+  // Where the pane was left; zero for one just opened.
+  const leftAt = props.view.scroll;
+  // Rows load after the pane opens, so its page can be too short at first to scroll back to where it was left. Each
+  // change in its size tries again until the offset is reached or the reader takes over, and the page's own scrolls
+  // are not saved meanwhile, so the place to return to is not replaced by wherever the short page happened to end.
+  let restoreWatch: ResizeObserver | undefined;
+  const stopRestore = () => {
+    restoreWatch?.disconnect();
+    restoreWatch = undefined;
+  };
+  const restoreScroll = (offset: number) => {
+    region.scrollTop = offset;
+    if (region.scrollTop >= offset - 1) return;
+    restoreWatch = new ResizeObserver(() => {
+      region.scrollTop = offset;
+      if (region.scrollTop >= offset - 1) stopRestore();
+    });
+    restoreWatch.observe(main);
+    restoreWatch.observe(region);
+  };
+  onCleanup(stopRestore);
   // Devices: the Mac shares and pairs; the phone copies. The browser demo does not sync.
   const devices = !EMBEDDED || MOBILE;
   const [deviceCount, setDeviceCount] = createSignal(0);
@@ -251,6 +292,7 @@ export function SettingsPane(props: {
     setCurrent(key);
   };
   const release = () => {
+    stopRestore();
     if (chosen()) {
       setChosen(null);
       follow();
@@ -259,6 +301,7 @@ export function SettingsPane(props: {
   const reveal = (key: string) => {
     const element = document.getElementById(sectionId(key));
     if (!element) return;
+    stopRestore();
     setChosen(key);
     setCurrent(key);
     const header = stickyHeaderHeight();
@@ -330,13 +373,14 @@ export function SettingsPane(props: {
     // The sidebar switcher's Open or create… lands here ready to type a name.
     if (section)
       requestAnimationFrame(() => {
-        reveal(section);
+        // Back and Forward return to where the pane was left, not to the top of the section it opened at.
+        if (!leftAt) reveal(section);
         if (section === 'notebooks')
           region.querySelector<HTMLInputElement>('.notebooks-path-input')?.focus({ preventScroll: true });
       });
   });
   onMount(() => {
-    region.scrollTop = props.view.scroll;
+    restoreScroll(leftAt);
     follow();
     void props.workshop
       .refreshSettings()
@@ -366,12 +410,14 @@ export function SettingsPane(props: {
       tabIndex={0}
       aria-label="Settings"
       onScroll={() => {
-        props.onViewChange({ scroll: region.scrollTop });
+        if (!restoreWatch) props.onViewChange({ scroll: region.scrollTop });
         follow();
       }}
       onWheel={release}
       onTouchStart={release}
+      onPointerDown={stopRestore}
       onKeyDown={event => {
+        stopRestore();
         if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) release();
         // Text fields keep their own undo; the pane's ⌘Z undoes settings everywhere else.
         if (
@@ -389,7 +435,7 @@ export function SettingsPane(props: {
       }}
     >
       <div class="settings-layout">
-        <div class="settings-main">
+        <div ref={main} class="settings-main">
           <header class="settings-header" data-scrolled={scrolled() ? '' : undefined}>
             <div class="settings-heading">
               <h1>Settings</h1>
@@ -665,7 +711,7 @@ export function SettingsPane(props: {
                   class="settings-row notebooks-add"
                   onSubmit={event => {
                     event.preventDefault();
-                    switchTo(workshopPath().trim(), false);
+                    openTyped(false);
                   }}
                 >
                   <div class="settings-label">
@@ -678,8 +724,11 @@ export function SettingsPane(props: {
                       there; New starts an empty one.
                     </p>
                     <input
+                      ref={pathInput}
                       id={`settings-notebook-path-${props.pane}`}
                       class="input notebooks-path-input"
+                      aria-invalid={openError() ? true : undefined}
+                      aria-describedby={openError() ? `settings-notebook-error-${props.pane}` : undefined}
                       type="text"
                       autocapitalize="off"
                       autocomplete="off"
@@ -687,8 +736,16 @@ export function SettingsPane(props: {
                       placeholder="reading"
                       value={workshopPath()}
                       disabled={workshopOpening() !== null}
-                      onInput={event => setWorkshopPath(event.currentTarget.value)}
+                      onInput={event => {
+                        setWorkshopPath(event.currentTarget.value);
+                        setOpenError('');
+                      }}
                     />
+                    <Show when={openError()}>
+                      <p class="error notebooks-error" id={`settings-notebook-error-${props.pane}`} role="alert">
+                        {openError()}
+                      </p>
+                    </Show>
                   </div>
                   <span class="notebooks-actions">
                     <Button
@@ -701,7 +758,7 @@ export function SettingsPane(props: {
                     <Button
                       class="bordered"
                       disabled={!workshopPath().trim() || workshopOpening() !== null}
-                      onClick={() => switchTo(workshopPath().trim(), true)}
+                      onClick={() => openTyped(true)}
                     >
                       New
                     </Button>

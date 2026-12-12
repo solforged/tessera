@@ -12,6 +12,7 @@ import type {
 import {
   calendarWeekDates,
   fetchWeekTaskRange,
+  holdWeekHours,
   keyboardWeekSchedule,
   layoutWeekTimedEntries,
   mergeWeekTaskRows,
@@ -160,6 +161,21 @@ describe('week task scheduling', () => {
     expect(weekHourBounds([7 * 60, 17 * 60 + 30], 10 * 60 + 45, false)).toEqual({ start: 6, end: 19 });
     expect(weekHourBounds([9 * 60], 9 * 60 + 30, false)).toEqual({ start: 8, end: 14 });
     expect(weekHourBounds([30, 23 * 60 + 15], null, false)).toEqual({ start: 0, end: 24 });
+  });
+
+  test('held week hours grow only around work outside them and never shrink', () => {
+    const held = weekHourBounds([], null, false);
+    // The first timed drop, its Undo and a repeat leave the grid where the pointer found it.
+    expect(holdWeekHours(held, [14 * 60 + 45], null)).toBe(held);
+    expect(holdWeekHours(held, [], null)).toBe(held);
+    expect(holdWeekHours(held, [8 * 60, 17 * 60 + 59], 12 * 60)).toBe(held);
+    // Work above or below extends the hours on that side only, with an hour of room beyond it.
+    expect(holdWeekHours(held, [6 * 60 + 30], null)).toEqual({ start: 5, end: 18 });
+    expect(holdWeekHours(held, [18 * 60], null)).toEqual({ start: 8, end: 20 });
+    expect(holdWeekHours({ start: 5, end: 20 }, [9 * 60], null)).toEqual({ start: 5, end: 20 });
+    // The clock counts like work, and the day's edges clamp.
+    expect(holdWeekHours(held, [], 21 * 60 + 5)).toEqual({ start: 8, end: 23 });
+    expect(holdWeekHours({ start: 2, end: 22 }, [30, 23 * 60 + 15], null)).toEqual({ start: 0, end: 24 });
   });
 
   test('a timed or all-day drop changes only scheduled fields in the full task', () => {

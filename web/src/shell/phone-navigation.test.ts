@@ -8,6 +8,7 @@ import {
   popPhoneTab,
   pushPhoneEntry,
 } from './phone-navigation';
+import { forgetPages } from './pane-state';
 
 const today: HistoryEntry = {
   target: { kind: 'page', pageId: 'today' },
@@ -19,6 +20,11 @@ const reader: HistoryEntry = {
   target: { kind: 'reader', sourceId: 'meditations' },
   view: { snapshotId: 'edition', ordinal: 72, offset: -12 },
 };
+const note = (pageId: string, zoom: string | null = null): HistoryEntry => ({
+  target: { kind: 'page', pageId },
+  view: { ...today.view, zoom },
+});
+const theses: HistoryEntry = { target: { kind: 'index', key: 'thesis' }, view: { scroll: 220 } };
 
 describe('phone tab histories', () => {
   test('parks the full stack and reader position across another tab and JSON persistence', () => {
@@ -112,5 +118,66 @@ describe('phone tab histories', () => {
     const session: PaneSession = { entries: [editing], index: 0, generation: 1 };
     expect(passiveHistory(session).entries[0]?.view).toMatchObject({ edit: false });
     expect(session.entries[0]?.view).toMatchObject({ edit: true });
+  });
+});
+
+describe('deleted pages in pane history', () => {
+  const gone = new Set(['draft']);
+
+  test('a deleted note returns its pane to the list or page it was opened from', () => {
+    const found: PaneSession = { entries: [today, note('draft')], index: 1, generation: 3 };
+    const fromFind = forgetPages(found, gone);
+    expect(fromFind.entries).toEqual([today]);
+    expect(fromFind.index).toBe(0);
+    expect(fromFind.generation).toBe(4);
+    expect(found.entries).toHaveLength(2);
+    // Zooming within the note stacked more entries for it; none of them stays for Back.
+    const listed: PaneSession = {
+      entries: [today, theses, note('draft'), note('draft', 'plan')],
+      index: 3,
+      generation: 5,
+    };
+    const fromList = forgetPages(listed, gone);
+    expect(fromList.entries).toEqual([today, theses]);
+    expect(fromList.index).toBe(1);
+  });
+
+  test('entries away from the current one go without redrawing its pane', () => {
+    const session: PaneSession = {
+      entries: [note('draft'), today, note('draft', 'plan'), library, note('draft')],
+      index: 3,
+      generation: 7,
+    };
+    const trimmed = forgetPages(session, gone);
+    expect(trimmed.entries).toEqual([today, library]);
+    expect(trimmed.index).toBe(1);
+    expect(trimmed.generation).toBe(7);
+    expect(forgetPages(trimmed, gone)).toBe(trimmed);
+  });
+
+  test('a pane with nothing earlier takes the next entry, and one with nothing left is emptied', () => {
+    const first = forgetPages({ entries: [note('draft'), library], index: 0, generation: 1 }, gone);
+    expect(first).toMatchObject({ entries: [library], index: 0, generation: 2 });
+    const alone = forgetPages({ entries: [note('draft')], index: 0, generation: 1 }, gone);
+    expect(alone).toMatchObject({ entries: [], index: -1, generation: 2 });
+  });
+
+  test('a deleted source leaves its readers and the phone tabs parked behind them', () => {
+    const session: PaneSession = {
+      tab: 'today',
+      tabs: {
+        library: { entries: [library, reader], index: 1 },
+        review: { entries: [note('meditations')], index: 0 },
+      },
+      entries: [today, reader, directory],
+      index: 2,
+      generation: 4,
+    };
+    const forgotten = forgetPages(session, new Set(['meditations']));
+    expect(forgotten.entries).toEqual([today, directory]);
+    expect(forgotten.index).toBe(1);
+    expect(forgotten.generation).toBe(4);
+    expect(forgotten.tabs).toEqual({ library: { entries: [library], index: 0 } });
+    expect(session.tabs?.library?.entries).toHaveLength(2);
   });
 });

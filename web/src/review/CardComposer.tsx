@@ -3,6 +3,7 @@ import { Button } from '../ui/Button';
 import { Popup } from '../ui/Popup';
 import type { PopupAnchor } from '../ui/Popup';
 import { isPhone } from '../ui/viewport';
+import { keyLabel } from '../core/beside';
 import { forwardCardText, parseCardText } from '../core/card-text';
 import './card-composer.css';
 
@@ -211,7 +212,7 @@ export function CardComposerBody(props: CardComposerBodyProps) {
             fallback={
               <Show when={!props.sheet}>
                 <span class="card-composer-key-hints">
-                  <kbd>⌘↵</kbd> Create <kbd>⇧⌘↵</kbd> Create another <kbd>esc</kbd> Close
+                  <kbd>{keyLabel('⌘↵')}</kbd> Create <kbd>{keyLabel('⇧⌘↵')}</kbd> Create another <kbd>esc</kbd> Close
                 </span>
               </Show>
             }

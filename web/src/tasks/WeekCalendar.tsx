@@ -15,6 +15,7 @@ import { createClock } from './clock';
 import {
   calendarWeekDates,
   fetchWeekTaskRange,
+  holdWeekHours,
   keyboardWeekSchedule,
   layoutWeekTimedEntries,
   mergeWeekTaskRows,
@@ -22,10 +23,11 @@ import {
   scheduleWeekTask,
   snapWeekMinutes,
   timeMinutes,
+  weekCardMinutes,
   weekHourBounds,
   weekTaskEntries,
 } from './week-calendar';
-import type { IncompleteWeekRange, TimedWeekEntry, WeekEntry } from './week-calendar';
+import type { IncompleteWeekRange, TimedWeekEntry, WeekEntry, WeekHours } from './week-calendar';
 import { WeekScheduleHistory } from './week-schedule';
 import type { ScheduledWeekTask } from './week-schedule';
 import './agenda.css';
@@ -57,6 +59,11 @@ interface CalendarEntry extends WeekEntry {
   overdue?: boolean;
 }
 
+interface ShownHours extends WeekHours {
+  /** The week and hours setting these hours are kept for; null until that week's tasks are on screen. */
+  held: string | null;
+}
+
 const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const scheduleKeys: Record<string, true> = {
   ArrowLeft: true,
@@ -73,6 +80,7 @@ export function WeekCalendar(props: WeekCalendarProps) {
   const clock = createClock(props.workshop);
   const nowMinute = createMemo(() => timeMinutes(clock()));
   const [fetchedRows, setFetchedRows] = createSignal<TaskRow[]>([]);
+  const [loadedStart, setLoadedStart] = createSignal<string | null>(null);
   const [optimistic, setOptimistic] = createSignal(new Map<string, ScheduledWeekTask>());
   const [incomplete, setIncomplete] = createSignal<IncompleteWeekRange[]>([]);
   const [loading, setLoading] = createSignal(true);
@@ -161,11 +169,23 @@ export function WeekCalendar(props: WeekCalendarProps) {
       };
     }),
   );
-  const hours = createMemo(() => {
-    const timed = days().flatMap(day => day.timed.map(item => item.minute));
-    const currentNow = dates().includes(props.workshop.todayDate()) ? nowMinute() : null;
-    return weekHourBounds(timed, currentNow, props.showAllHours);
-  });
+  // Once a week's tasks are on screen its hours hold still while it is planned: they grow around work that falls outside
+  // them and never shrink. Another week or the hours toggle starts over from the tasks.
+  const hours = createMemo<ShownHours, undefined>(
+    previous => {
+      const timed = days().flatMap(day => day.timed.map(item => item.minute));
+      const currentNow = dates().includes(props.workshop.todayDate()) ? nowMinute() : null;
+      const first = start();
+      const held = first !== null && loadedStart() === first ? `${first}:${props.showAllHours}` : null;
+      const range =
+        held !== null && previous?.held === held
+          ? holdWeekHours(previous, timed, currentNow)
+          : weekHourBounds(timed, currentNow, props.showAllHours);
+      return { start: range.start, end: range.end, held };
+    },
+    undefined,
+    { equals: (a, b) => a.start === b.start && a.end === b.end && a.held === b.held },
+  );
   const sheetStyle = createMemo(
     (): JSX.CSSProperties => ({
       '--week-columns': 'var(--week-time-gutter) repeat(7, minmax(0, 1fr))',
@@ -201,6 +221,7 @@ export function WeekCalendar(props: WeekCalendarProps) {
       cancelDrag();
       setFetchedRows([]);
       setIncomplete([]);
+      setLoadedStart(null);
       requestedStart = from;
     }
     if (!from || !through) {
@@ -239,6 +260,7 @@ export function WeekCalendar(props: WeekCalendarProps) {
             : [];
           setFetchedRows(mergeWeekTaskRows(scheduled.rows, deadline.rows, appointments, overdue));
           setIncomplete([...scheduled.incomplete, ...deadline.incomplete]);
+          setLoadedStart(from);
           setOptimistic(
             previous =>
               new Map(
@@ -731,15 +753,17 @@ function WeekTaskCard(props: {
           : 'var(--space-2)',
       width: 'calc(var(--week-lane) - var(--space-4))',
       height: `min(calc(var(--week-hour-height) * ${value.heightMinutes} / 60 - var(--space-2)), var(--week-timed-card-height))`,
-      '--week-task-title-lines': value.heightMinutes === 45 ? 2 : 1,
     };
   });
+  // A short card has one line of room: the title takes it and the clock steps aside.
+  const short = createMemo(() => !!props.position && props.position.heightMinutes < weekCardMinutes);
   return (
     <button
       type="button"
       class="week-calendar-task"
       classList={{
         'week-calendar-task-timed': !!props.position,
+        'week-calendar-task-short': short(),
         'week-calendar-task-done': completed(),
         'week-calendar-task-late': late(),
         'week-calendar-task-dragging': props.dragging,
@@ -770,7 +794,9 @@ function WeekTaskCard(props: {
               <Show when={props.entry.due}>
                 Due{props.entry.row.task.deadline_time ? ` ${props.entry.row.task.deadline_time}` : ''}
               </Show>
-              <Show when={!props.entry.due && props.entry.time}>{props.entry.time}</Show>
+              <Show when={!props.entry.due && props.entry.time}>
+                <span class="week-calendar-task-clock">{props.entry.time}</span>
+              </Show>
             </>
           }
         >

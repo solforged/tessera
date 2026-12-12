@@ -318,6 +318,17 @@ back.
 
 ### Fixed
 
+- Restored Back on narrow notes and sources. Find keeps your query open
+  when the window is too narrow to open a result beside the current pane.
+- Kept the selected command in view when you use the keyboard. Home in
+  Commands no longer turns a command into a new note. Shortcut hints in
+  Commands, Inbox and the card editor use the keys on your platform.
+- Kept task names visible in adjacent half-hour slots in Week. Moving an
+  overdue task to today no longer counts it twice.
+- Fixed conflicting Title sorts and blank group headings in wide tables.
+  Tag cells and groups show names instead of internal IDs.
+- Kept your place in History when someone edits a note. The Agent dock
+  picks up model changes without closing and reopening it.
 - Kept your place within long paragraphs when you reopen a book or switch
   layouts. Find in source now takes you to the matching words. Turning the
   last page of a chapter no longer repeats a column.

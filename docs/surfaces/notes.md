@@ -231,8 +231,8 @@ A tag-only type's index has no notes but does have members. It says
 table.
 
 Every built-in kind except Sources, and every user type with an index, offers
-New person…, New question… and so on, in the empty state or beside the finding
-aid's tally. The shared creation slip locks that kind. Creation files the page
+New person…, New question… and so on, even when no notes match the search.
+The shared creation slip locks that kind. Creation files the page
 and inserts its first body block as one acknowledged batch, creating the kind's
 type page too when missing, then opens its unzoomed Outline with the body caret
 live. Shift+Enter opens beside; Shift+⌘Enter creates another without leaving the

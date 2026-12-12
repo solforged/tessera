@@ -39,8 +39,36 @@ const day = page([
 ]);
 
 describe('today journal', () => {
-  test('captured today lists the newest lines in sections, never headings, Reading source rows, empty or loose rows', () => {
-    expect(recentCaptures(day, defaultTodayTemplate).map(value => value.id)).toEqual(['n', 'l', 'c']);
+  test('captured today lists the newest lines in sections and Notes, never headings, Reading source rows or empty rows', () => {
+    expect(recentCaptures(day, defaultTodayTemplate).map(value => value.id)).toEqual(['x', 'n', 'l']);
+  });
+  test('Notes lines are the journal’s own rows: not headings, tasks, sources or nested material', () => {
+    const loose = page([
+      block('o', 'day', 'Old note', 5),
+      block('nt', 'day', 'Loose note', 10),
+      block('tk', 'day', 'A task', 30),
+      block('hd', 'day', 'Other heading', 40, 2),
+      block('ch', 'hd', 'Under another heading', 50),
+      block('nn', 'nt', 'Nested in a note', 60),
+      block('sr', 'day', `[[${source}|Meditations]]`, 70),
+      block('bl', 'day', '', 80),
+    ]);
+    const withTask = { ...loose, capabilities: [{ block_id: 'tk', task: {} }] } as unknown as PageView;
+    expect(recentCaptures(withTask, defaultTodayTemplate).map(value => value.id)).toEqual(['nt', 'o']);
+    const off = {
+      ...defaultTodayTemplate,
+      sections: defaultTodayTemplate.sections.map(value => (value.id === 'notes' ? { ...value, on: false } : value)),
+    };
+    expect(recentCaptures(withTask, off)).toEqual([]);
+  });
+  test('a Notes row reused from an old blank ranks by when it was written', () => {
+    const reused = page([
+      block('a', 'day', 'One', 20),
+      block('b', 'day', 'Two', 30),
+      block('c', 'day', 'Three', 40),
+      { ...block('r', 'day', 'Just added', 5), updated_at: 90 },
+    ]);
+    expect(recentCaptures(reused, defaultTodayTemplate).map(value => value.id)).toEqual(['r', 'c', 'b']);
   });
   test('captured today excludes internal field entries and their value children', () => {
     const fieldId = '01JB0000000000000000000001';

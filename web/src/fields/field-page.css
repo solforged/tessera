@@ -62,6 +62,18 @@
     white-space: normal;
     font-weight: var(--weight-body);
   }
+  /* A link's hit area grows to the row it sits in, never past it, so neighbouring rows and controls keep their own. */
+  .field-link {
+    position: relative;
+  }
+  .field-link::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: max(100%, var(--row-height));
+    translate: 0 -50%;
+  }
   .field-options {
     table-layout: auto;
   }

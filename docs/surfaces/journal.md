@@ -44,9 +44,10 @@ changes. ⌘N starts Atom into New atom. Index, ledger and table buttons lock
 their kind and hide the chip menu and Into.
 
 Below Into, Captured today lists the last three lines captured into today's
-sections, newest first, each with its mono creation time; choosing one opens it
-in Today. The footer gives the slip's keys in `--faint` and ends in a gilt
-button naming the destination, such as Add to Inbox or Add under Meditations.
+sections, including Notes, newest first. Each shows its time in mono.
+Choosing one opens it in Today. The footer gives the slip's keys in `--faint`
+and ends in a gilt button naming the destination, such as Add to Inbox or
+Add under Meditations.
 
 Page drafts show kind-specific field rows beneath the gist: Parent question,
 Revisit, Recurrent and First perspective for questions, Deadline for projects,

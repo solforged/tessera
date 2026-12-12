@@ -1,5 +1,5 @@
 import { taskFieldName, taskFieldFormat } from '../tasks/task-fields';
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js';
 import type { FieldKind, FieldSummary, Fields } from '../api/types';
 import type { WorkshopClient, PageDocument } from '../document/contract';
 import type { FieldsViewState, OpenTarget } from '../core/contract';
@@ -50,6 +50,8 @@ function DefinitionsPane(props: FieldsPaneProps) {
   const [selected, setSelected] = createSignal<string>();
   const [previewKind, setPreviewKind] = createSignal<FieldKind>();
   const [page, setPage] = createSignal(0);
+  /** A field this pane just created, waiting to appear in the register before it is revealed. */
+  const [created, setCreated] = createSignal<string>();
   const ready = () => !loading() && doc()?.status() === 'ready' && doc()?.saveState() === 'saved';
   const documentError = createMemo(() => {
     const document = doc();
@@ -71,6 +73,41 @@ function DefinitionsPane(props: FieldsPaneProps) {
   createEffect(() => {
     search();
     setPage(0);
+  });
+  // The register only lists a field once it has committed; until then there is nothing to select or open.
+  createEffect(() => {
+    const id = created();
+    if (!id) return;
+    const field = fields().find(item => item.id === id);
+    if (!field) return;
+    const index = visibleFields().findIndex(item => item.id === id);
+    if (index < 0) {
+      setCreated(undefined);
+      return;
+    }
+    // Choice options live in the full definition, not the inspector, so open it at its options.
+    if (!wide() || field.kind === 'choice') {
+      setCreated(undefined);
+      untrack(() =>
+        props.onOpen(
+          { kind: 'field', fieldId: id, ...(field.kind === 'choice' ? { section: 'options' as const } : {}) },
+          false,
+        ),
+      );
+      return;
+    }
+    const target = Math.floor(index / 100);
+    if (page() !== target) {
+      setPage(target);
+      return;
+    }
+    const row = pane.querySelector<HTMLElement>(`tr[data-field-id="${CSS.escape(id)}"]`);
+    if (!row) return;
+    setCreated(undefined);
+    setSelected(id);
+    setPreviewKind(undefined);
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
   });
   const pageId = createMemo(() => data()?.page_id);
   let pane!: HTMLDivElement;
@@ -180,6 +217,7 @@ function DefinitionsPane(props: FieldsPaneProps) {
     setNewName('');
     setCreateError('');
     setSearch('');
+    setCreated(result.created[0]);
   };
   return (
     <div

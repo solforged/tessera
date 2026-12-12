@@ -322,10 +322,30 @@ describe('stripDays', () => {
     const near = item('near', ['deadline'], { deadline: '2026-10-27', warning_days: 3 });
     const far = item('far', ['deadline'], { deadline: '2026-10-31', warning_days: 3 });
     const planned = item('planned', ['scheduled'], { scheduled: '2026-10-25' });
-    const days = stripDays([near, near, far, planned], '2026-10-25', 2);
+    const carriedA = item('carried-a', ['overdue'], { scheduled: '2026-10-20' });
+    const carriedB = item('carried-b', ['overdue'], { scheduled: '2026-10-21' });
+    const days = stripDays([near, near, far, planned], '2026-10-25', [carriedA, carriedB]);
     expect(days.get('2026-10-25')).toEqual({ open: 3, overdue: 2, warning: 0 });
     expect(days.get('2026-10-27')).toEqual({ open: 1, overdue: 0, warning: 1 });
     expect(days.get('2026-10-31')).toEqual({ open: 1, overdue: 0, warning: 0 });
+  });
+
+  test('counts a carried deadline that is also scheduled today once, as overdue', () => {
+    const moved = item('moved', ['overdue', 'scheduled'], { scheduled: '2026-10-25', deadline: '2026-10-24' });
+    const planned = item('planned', ['scheduled'], { scheduled: '2026-10-25' });
+    const days = stripDays([moved, moved, planned], '2026-10-25', [moved]);
+    expect(days.get('2026-10-25')).toEqual({ open: 2, overdue: 1, warning: 0 });
+    expect(days.get('2026-10-24')).toEqual({ open: 1, overdue: 0, warning: 0 });
+  });
+
+  test('does not warn twice for carried work due today', () => {
+    const due = item('due', ['overdue', 'deadline'], {
+      scheduled: '2026-10-24',
+      deadline: '2026-10-25',
+      warning_days: 2,
+    });
+    const days = stripDays([due], '2026-10-25', [due]);
+    expect(days.get('2026-10-25')).toEqual({ open: 1, overdue: 1, warning: 0 });
   });
 });
 

@@ -1,11 +1,22 @@
 import { taskFieldName, taskFieldFormat } from '../tasks/task-fields';
 import { priorities, priorityLabel, statuses, statusLabels } from '../tasks/TaskControls';
-import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from 'solid-js';
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  createUniqueId,
+  on,
+  onCleanup,
+} from 'solid-js';
 import type { FieldDetail, FieldKind, FieldOwner, FieldValueUse } from '../api/types';
 import type { DocumentChange, WorkshopClient, PageDocument } from '../document/contract';
 import type { OpenTarget } from '../core/contract';
 import { opensBeside } from '../core/beside';
 import { plainText } from '../outline/names';
+import type { BlockLookup } from '../model/names';
 import { plural } from '../sync/state';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
@@ -19,12 +30,14 @@ import { fieldRole, fieldRoles, roleDescriptions, roleLabels } from './roles';
 import type { FieldRole } from './roles';
 import '../ui/field-sheet.css';
 import './field-page.css';
-import { ChoiceConversion, readingLabel } from './ChoiceConversion';
+import { ChoiceConversion } from './ChoiceConversion';
+import { readingLabel } from './value-reading';
 import { LinksToPopup } from './LinksToPopup';
 import { changeFieldKind, choicePreview, makeFieldOption, fieldImpact, applyFieldImpact } from './commands';
 import type { InterpretationMap, FieldImpact } from './commands';
 import { FieldImpactPreview } from './FieldImpactPreview';
 import { linksToSummary } from './targets';
+import { optionNameProblem } from './value-options';
 
 interface FieldDetailsProps {
   fieldId: string;
@@ -62,6 +75,7 @@ function SectionHead(props: { number?: string; title: string; count?: string; pr
 
 /** Both presentations share this request, preview state and section implementation. */
 export function FieldDetails(props: FieldDetailsProps) {
+  const lookup: BlockLookup = id => props.workshop.lookup(id);
   const [result, setResult] = createSignal<FieldDetail>();
   const [error, setError] = createSignal('');
   const [version, setVersion] = createSignal(0);
@@ -72,9 +86,12 @@ export function FieldDetails(props: FieldDetailsProps) {
   const [hideMenu, setHideMenu] = createSignal<HTMLElement | null>(null);
   const [roleMenu, setRoleMenu] = createSignal<HTMLElement | null>(null);
   const [countsMenu, setCountsMenu] = createSignal<HTMLElement | null>(null);
-  const [editing, setEditing] = createSignal<{ id: string; text: string } | null>(null);
-  const [option, setOption] = createSignal<string | null>(null);
+  const [editing, setEditing] = createSignal<{ id: string; text: string; problem?: string } | null>(null);
+  const [option, setOption] = createSignal<{ text: string; problem?: string } | null>(null);
+  const problemId = createUniqueId();
   let addButton!: HTMLButtonElement;
+  let addInput: HTMLInputElement | undefined;
+  let editInput: HTMLInputElement | undefined;
   const [targetsMenu, setTargetsMenu] = createSignal<HTMLElement | null>(null);
   const [mappings, setMappings] = createSignal<InterpretationMap>({});
   const [impact, setImpact] = createSignal<FieldImpact>();
@@ -235,19 +252,31 @@ export function FieldDetails(props: FieldDetailsProps) {
     article.focus({ preventScroll: true });
     setEditing(null);
   };
+  /** The field's options as its document holds them now; the table below catches up only after a save. */
+  const liveOptions = (doc: PageDocument) =>
+    doc.outline
+      .children(props.fieldId)
+      .filter(id => !doc.isArchived(id))
+      .map(id => ({ id, text: doc.block(id)?.text ?? '' }));
   const editText = async () => {
     const edit = editing();
     const doc = props.document;
     if (!edit || !doc || !ready()) return;
     const text = edit.text.trim();
-    const problem = edit.id === props.fieldId ? fieldNameProblem(text) : !text ? 'An option needs a name.' : null;
+    const renamingField = edit.id === props.fieldId;
+    const problem = renamingField ? fieldNameProblem(text) : optionNameProblem(text, liveOptions(doc), edit.id);
     if (problem) {
-      setError(problem);
+      // A refused option name stays in its input with the reason beside it; a field name's reason is the page's.
+      if (renamingField) setError(problem);
+      else {
+        setEditing({ ...edit, problem });
+        editInput?.focus();
+      }
       return;
     }
     setApplying(true);
     try {
-      if (edit.id === props.fieldId) {
+      if (renamingField) {
         const fields = await props.workshop.api.fields();
         const existing = fields.fields.find(
           field => field.id !== edit.id && field.name.trim().toLocaleLowerCase() === text.toLocaleLowerCase(),
@@ -278,8 +307,14 @@ export function FieldDetails(props: FieldDetailsProps) {
   };
   const addOption = () => {
     const doc = props.document;
-    const text = option()?.trim();
+    const text = option()?.text.trim();
     if (!doc || !ready() || !text) return;
+    const problem = optionNameProblem(text, liveOptions(doc));
+    if (problem) {
+      setOption(draft => draft && { ...draft, problem });
+      addInput?.focus();
+      return;
+    }
     const result = doc.edit({
       kind: 'insert',
       parentId: props.fieldId,
@@ -439,13 +474,16 @@ export function FieldDetails(props: FieldDetailsProps) {
         <input
           class="input"
           aria-label={id === props.fieldId ? 'Field name' : 'Option name'}
+          aria-invalid={!!editing()?.problem}
+          aria-describedby={editing()?.problem ? `${problemId}-edit` : undefined}
           value={editing()?.text ?? ''}
-          ref={input =>
+          ref={input => {
+            editInput = input;
             queueMicrotask(() => {
               input.focus();
               input.select();
-            })
-          }
+            });
+          }}
           onInput={event => setEditing({ id, text: event.currentTarget.value })}
           onKeyDown={event => {
             if (event.key === 'Escape') finishEditing();
@@ -456,6 +494,13 @@ export function FieldDetails(props: FieldDetailsProps) {
         </Button>
         <Button onClick={finishEditing}>Cancel</Button>
       </form>
+      <Show when={editing()?.problem}>
+        {problem => (
+          <div id={`${problemId}-edit`} class="error" role="alert">
+            {problem()}
+          </div>
+        )}
+      </Show>
     </Show>
   );
   const ledger = (items: FieldValueUse[]) => (
@@ -471,16 +516,14 @@ export function FieldDetails(props: FieldDetailsProps) {
         <For each={items}>
           {item => (
             <tr>
-              <td classList={{ 'field-rubric': !item.value.reading.ok }}>
-                {plainText(item.value.text, id => props.workshop.lookup(id))}
-              </td>
+              <td classList={{ 'field-rubric': !item.value.reading.ok }}>{plainText(item.value.text, lookup)}</td>
               <td>
-                <Button onClick={event => ownerLink(item.owner, opensBeside(event))}>
-                  {plainText(item.owner.text, id => props.workshop.lookup(id))}
+                <Button class="field-link" onClick={event => ownerLink(item.owner, opensBeside(event))}>
+                  {plainText(item.owner.text, lookup)}
                 </Button>
               </td>
               <td class="field-apparatus">
-                {readingLabel(item.value.reading)}
+                {readingLabel(item.value.reading, lookup)}
                 <Show when={data()?.kind === 'choice'}>
                   <Button disabled={!ready()} onClick={() => void makeOption(item.value.text)}>
                     Make option
@@ -505,7 +548,7 @@ export function FieldDetails(props: FieldDetailsProps) {
           <div class="field-template-row">
             <button
               type="button"
-              class="outline-tag"
+              class="outline-tag field-link"
               onClick={event => props.onOpen({ kind: 'fields', typeId: template.type_id }, opensBeside(event))}
             >
               #{template.name}
@@ -814,7 +857,12 @@ export function FieldDetails(props: FieldDetailsProps) {
                         <Show
                           when={option() !== null}
                           fallback={
-                            <Button ref={addButton} class="field-add" disabled={!ready()} onClick={() => setOption('')}>
+                            <Button
+                              ref={addButton}
+                              class="field-add"
+                              disabled={!ready()}
+                              onClick={() => setOption({ text: '' })}
+                            >
                               + Add option
                             </Button>
                           }
@@ -835,15 +883,27 @@ export function FieldDetails(props: FieldDetailsProps) {
                             <input
                               class="input"
                               aria-label="New option"
-                              value={option() ?? ''}
-                              onInput={event => setOption(event.currentTarget.value)}
-                              ref={input => queueMicrotask(() => input.focus())}
+                              aria-invalid={!!option()?.problem}
+                              aria-describedby={option()?.problem ? `${problemId}-add` : undefined}
+                              value={option()?.text ?? ''}
+                              onInput={event => setOption({ text: event.currentTarget.value })}
+                              ref={input => {
+                                addInput = input;
+                                queueMicrotask(() => input.focus());
+                              }}
                             />
-                            <Button type="submit" disabled={!ready() || !option()?.trim()}>
+                            <Button type="submit" disabled={!ready() || !option()?.text.trim()}>
                               Add option
                             </Button>
                             <Button onClick={cancelAdding}>Cancel</Button>
                           </form>
+                          <Show when={option()?.problem}>
+                            {problem => (
+                              <div id={`${problemId}-add`} class="error" role="alert">
+                                {problem()}
+                              </div>
+                            )}
+                          </Show>
                         </Show>
                       </Show>
                     </section>
@@ -858,7 +918,7 @@ export function FieldDetails(props: FieldDetailsProps) {
                       >
                         {example => (
                           <p class="field-apparatus">
-                            {plainText(example().value.text, id => props.workshop.lookup(id))} → {(() => {
+                            {plainText(example().value.text, lookup)} → {(() => {
                               const reading = example().value.reading;
                               if (!reading.ok) return '';
                               const text = String(reading.value);
@@ -876,7 +936,7 @@ export function FieldDetails(props: FieldDetailsProps) {
                         Each task keeps this value.{' '}
                         <button
                           type="button"
-                          class="outline-reference"
+                          class="outline-reference field-link"
                           onClick={event =>
                             props.onOpen(
                               {
@@ -914,8 +974,8 @@ export function FieldDetails(props: FieldDetailsProps) {
                         >
                           {item => (
                             <div class="field-owner">
-                              <Button onClick={event => ownerLink(item.owner, opensBeside(event))}>
-                                {plainText(item.owner.text, id => props.workshop.lookup(id))}
+                              <Button class="field-link" onClick={event => ownerLink(item.owner, opensBeside(event))}>
+                                {plainText(item.owner.text, lookup)}
                               </Button>
                               <div class="field-owner-values">
                                 <For each={item.values} fallback={<span class="field-apparatus">Empty</span>}>
@@ -924,8 +984,8 @@ export function FieldDetails(props: FieldDetailsProps) {
                                       classList={{ 'field-apparatus': true, 'field-rubric': !fieldValue.reading.ok }}
                                     >
                                       {fieldValue.reading.ok && typeof fieldValue.reading.value !== 'object'
-                                        ? readingLabel(fieldValue.reading)
-                                        : plainText(fieldValue.text, id => props.workshop.lookup(id))}
+                                        ? readingLabel(fieldValue.reading, lookup)
+                                        : plainText(fieldValue.text, lookup)}
                                     </span>
                                   )}
                                 </For>
@@ -998,7 +1058,10 @@ export function FieldDetails(props: FieldDetailsProps) {
                     ? `${value().problems_total} of ${plural(value().values_total, 'value')} would stay unreadable`
                     : `All ${plural(value().values_total, 'value')} read as ${kindLabels[value().kind]}`}
                 </h2>
-                <p class="field-note">Notes and their children stay in place.</p>
+                <p class="field-note">
+                  Notes and their children stay in place.
+                  <Show when={value().kind === 'text'}> Text keeps links as written and shows their note titles.</Show>
+                </p>
               </section>
               <Show
                 when={!props.inspector}

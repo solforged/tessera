@@ -190,13 +190,20 @@ export function agendaTaskTime(row: TaskRow | AgendaItem, date: string, carried 
   return null;
 }
 
-/** Schedule and deadline on one civil day contribute one count; finished tasks contribute none. */
-export function plannedTaskCounts(rows: readonly TaskRow[]): Map<string, number> {
-  const counts = new Map<string, number>();
+/** Each unfinished source once, at its first row. */
+function* openSources(rows: readonly TaskRow[]): Generator<TaskRow> {
   const seen = new Set<string>();
   for (const row of rows) {
     if (isFinished(row.task) || seen.has(row.source.block.id)) continue;
     seen.add(row.source.block.id);
+    yield row;
+  }
+}
+
+/** Schedule and deadline on one civil day contribute one count; finished tasks contribute none. */
+export function plannedTaskCounts(rows: readonly TaskRow[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const row of openSources(rows)) {
     for (const date of new Set([row.task.scheduled, row.task.deadline])) {
       if (date) counts.set(date, (counts.get(date) ?? 0) + 1);
     }
@@ -211,25 +218,32 @@ export interface StripDay {
 }
 
 /**
- * The week strip's dots: each open task once per civil day it is planned on, with today's carried work counted as
- * overdue and deadlines inside their warning window as warnings.
+ * The week strip's dots: each open task once per civil day it is planned on. Today's carried (overdue) work is
+ * unioned with today's dated work by source, overdue taking precedence, so a task carried and also planned today is one
+ * overdue dot. Deadlines inside their warning window are warnings.
  */
-export function stripDays(rows: readonly TaskRow[], today: string, overdueToday = 0): Map<string, StripDay> {
+export function stripDays(
+  rows: readonly TaskRow[],
+  today: string,
+  overdueToday: readonly Pick<TaskRow, 'source'>[] = [],
+): Map<string, StripDay> {
   const days = new Map<string, StripDay>();
   const day = (date: string) => days.get(date) ?? days.set(date, { open: 0, overdue: 0, warning: 0 }).get(date)!;
-  for (const [date, count] of plannedTaskCounts(rows)) day(date).open += count;
-  const seen = new Set<string>();
-  for (const row of rows) {
-    const { deadline, warning_days } = row.task;
-    if (isFinished(row.task) || seen.has(row.source.block.id) || !deadline || warning_days === null) continue;
-    seen.add(row.source.block.id);
+  const carried = new Set(overdueToday.map(row => row.source.block.id));
+  for (const { source, task } of openSources(rows)) {
+    const overdue = carried.has(source.block.id);
+    for (const date of new Set([task.scheduled, task.deadline])) {
+      if (date && !(overdue && date === today)) day(date).open += 1;
+    }
+    const { deadline, warning_days } = task;
+    if (!deadline || warning_days === null || (overdue && deadline === today)) continue;
     const remaining = daysBetween(today, deadline);
     if (remaining >= 0 && remaining <= warning_days) day(deadline).warning += 1;
   }
-  if (overdueToday) {
+  if (carried.size) {
     const current = day(today);
-    current.overdue = overdueToday;
-    current.open += overdueToday;
+    current.overdue = carried.size;
+    current.open += carried.size;
   }
   return days;
 }

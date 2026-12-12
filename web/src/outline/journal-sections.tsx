@@ -3,6 +3,7 @@ import type { Accessor } from 'solid-js';
 import { CaptureField } from '../capture/CaptureField';
 import type { WorkshopClient, PageDocument } from '../document/contract';
 import { isPhone } from '../ui/viewport';
+import { keyLabel } from '../core/beside';
 import { isFinished } from '../tasks/task-labels';
 import {
   captureSection,
@@ -222,7 +223,7 @@ export function SectionCapture(props: {
         inlineInbox={inbox()}
         onCancel={inbox() ? leaveInbox : undefined}
         boxed={boxed()}
-        trailing={boxed() ? '⌘E from anywhere' : undefined}
+        trailing={boxed() ? `${keyLabel('⌘E')} from anywhere` : undefined}
         label={`Capture to ${props.section.name}`}
         placeholder={
           boxed()

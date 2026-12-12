@@ -196,6 +196,8 @@
     z-index: 1;
     overflow: hidden;
     container: week-card / inline-size;
+    /* A full card is 43px: its clock over one whole title line (16 + 2 + 18) fits with 2px of padding above and below, not 4px. */
+    padding-block: var(--space-2);
   }
   /* Lanes that had to overlap to stay readable: the card under the pointer or the keyboard comes forward, whole. */
   .week-calendar-task-timed:is(:hover, :focus-visible) {
@@ -273,24 +275,38 @@
     flex: none;
     white-space: nowrap;
   }
-  .week-calendar-task-timed .week-calendar-task-text {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: var(--week-task-title-lines);
-    white-space: normal;
-    overflow-wrap: anywhere;
+  /* A short card, whose lane neighbour starts within the half hour, has one line of room. The title takes it after the status
+   glyph and is cut with an ellipsis; the clock steps aside, since the card's place on the hour axis already says it. */
+  .week-calendar-task-short {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-4);
+  }
+  .week-calendar-task-short .week-calendar-task-meta {
+    display: contents;
+  }
+  .week-calendar-task-short .week-calendar-task-clock {
+    display: none;
+  }
+  .week-calendar-task-short .week-calendar-task-text {
+    flex: 1 1 0;
   }
   /* Overlapping times share a column, each lane at least `--week-lane-min` wide (later lanes overlap the earlier ones past that).
-   A card that still has little room gives up its glyph and clock, which its place on the hour axis already says, so its title
-   takes both lines and wraps by word. */
+   A card that still has little room gives up its glyph too: a tall card's title takes two lines and wraps by word, a short
+   card's one line is cut with an ellipsis. */
   @container week-card (max-width: 60px) {
-    .week-calendar-task-meta {
+    .week-calendar-task-timed .week-calendar-task-meta {
       display: none;
     }
     .week-calendar-task-timed .week-calendar-task-text {
-      -webkit-line-clamp: 2;
       font-size: var(--text-meta);
       line-height: var(--line-meta);
+    }
+    .week-calendar-task-timed:not(.week-calendar-task-short) .week-calendar-task-text {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
       overflow-wrap: break-word;
       hyphens: auto;
     }

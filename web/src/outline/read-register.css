@@ -504,7 +504,6 @@
       flex: 1;
       min-width: 0;
     }
-    .pane-header:has(.page-projection-tabs) .pane-navigation,
     .pane-header:has(.page-projection-tabs) .pane-kind {
       display: none;
     }

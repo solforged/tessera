@@ -204,9 +204,17 @@ export function createTableQueryState(options: TableQueryStateOptions) {
       options.workshop.lookup(id),
     );
   const members = createMemo(() => registerMembers(result()?.rows ?? []));
+  // A tag group is keyed and titled by its stored key; it reads as the tag's name, as the filter and the Tag column do.
+  const groupTitle = (group: NonNullable<QueryResult['groups']>[number]) => {
+    if (query().group?.key !== '@kind') return group;
+    const name = attributes()
+      .find(field => field.id === '@kind')
+      ?.options?.find(option => option.id === group.title)?.text;
+    return name ? { ...group, title: name } : group;
+  };
   const groupedRows = createMemo(() => {
     const rows = members().rows;
-    const groups = query().group ? (result()?.groups ?? []) : [];
+    const groups = query().group ? (result()?.groups ?? []).map(groupTitle) : [];
     if (!groups.length)
       return rows.map(row => ({
         row,

@@ -2,7 +2,57 @@ import { createComputed, createMemo, createSignal, onCleanup, untrack } from 'so
 import type { Accessor } from 'solid-js';
 import { ulid } from 'ulid';
 import type { ApiClient } from '../api/client';
-import type { ContextRef, StartAgentTurn, ThreadMessage, TurnEvent } from '../api/types';
+import type { AgentProviders, ContextRef, StartAgentTurn, ThreadMessage, TurnEvent } from '../api/types';
+
+/** The connected models for one workshop client, shared by the dock and Settings so both always show the same list. */
+export interface AgentProviderList {
+  value: Accessor<AgentProviders | undefined>;
+  /** Waiting for the first answer; a refresh behind a known list does not count. */
+  loading: Accessor<boolean>;
+  error: Accessor<unknown>;
+  refresh(): Promise<void>;
+  /** A saved list from the service replaces whatever was fetched before it. */
+  set(next: AgentProviders): void;
+}
+
+const providerLists = new WeakMap<ApiClient, AgentProviderList>();
+
+export function agentProviderList(client: ApiClient): AgentProviderList {
+  const known = providerLists.get(client);
+  if (known) return known;
+  const [value, setValue] = createSignal<AgentProviders | undefined>();
+  const [pending, setPending] = createSignal(false);
+  const [error, setError] = createSignal<unknown>();
+  // Only the newest answer counts: a fetch that began before a save or a later fetch must not overwrite it.
+  let generation = 0;
+  const list: AgentProviderList = {
+    value,
+    loading: () => pending() && value() === undefined,
+    error,
+    async refresh() {
+      const mine = ++generation;
+      setPending(true);
+      try {
+        const next = await client.agentProviders();
+        if (mine !== generation) return;
+        setValue(() => next);
+        setError(undefined);
+      } catch (reason) {
+        if (mine === generation) setError(() => reason);
+      } finally {
+        if (mine === generation) setPending(false);
+      }
+    },
+    set(next) {
+      generation++;
+      setValue(() => next);
+      setError(undefined);
+      setPending(false);
+    },
+  };
+  providerLists.set(client, list);
+  return list;
+}
 
 export type AssistantPart =
   | { kind: 'text'; text: string }

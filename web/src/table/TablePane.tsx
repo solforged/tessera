@@ -27,7 +27,7 @@ import { hasValueEditor } from '../fields/value-options';
 import { createOptionValue } from '../fields/commands';
 import { requiredReason } from '../fields/required';
 import { RequiredGaps } from '../fields/RequiredGaps';
-import { noteKindIcon } from '../notes/kinds';
+import { noteKindIcon, startableKinds } from '../notes/kinds';
 import { kindNoun } from '../create/kinds';
 import type { CreatedNote, CreateOptions, CreateRequest } from '../create/request';
 import { FilterPopup } from './FilterPopup';
@@ -35,6 +35,7 @@ import { fieldEntryId } from '../core/field-entry';
 import {
   addFilter,
   chooseSort,
+  fieldSortKey,
   copyQuery,
   filterLabel,
   newRowPlacement,
@@ -43,6 +44,7 @@ import {
   queriesEqual,
   removeQueryField,
   removeSort,
+  sameSort,
   retainFieldNames,
   typeQuery,
   untouchedQuery,
@@ -648,8 +650,8 @@ function TableContent(props: TablePaneProps) {
     setPopup({ kind: 'filter', anchor, field: initial });
   };
   const columnMenu = (anchor: HTMLElement, field: FieldDefinition | undefined) => {
-    const key: Pick<SortKey, 'by' | 'field'> = field ? { by: 'field', field: field.id } : { by: 'title', field: null };
-    const sorted = query().sort.findIndex(sort => sort.by === key.by && sort.field === key.field);
+    const key: Pick<SortKey, 'by' | 'field'> = field ? fieldSortKey(field.id) : fieldSortKey('@title');
+    const sorted = query().sort.findIndex(sort => sameSort(sort, key));
     setPopup({
       kind: 'menu',
       anchor,
@@ -744,8 +746,8 @@ function TableContent(props: TablePaneProps) {
       anchor,
       label: 'Sort',
       items: fieldItems(field => ({
-        checked: query().sort.some(key => key.by === 'field' && key.field === field.id),
-        action: () => updateQuery(chooseSort(query(), { by: 'field', field: field.id })),
+        checked: query().sort.some(key => sameSort(key, fieldSortKey(field.id))),
+        action: () => updateQuery(chooseSort(query(), fieldSortKey(field.id))),
       })),
     });
   const groupMenu = (anchor: HTMLElement) =>
@@ -1754,13 +1756,26 @@ function TableContent(props: TablePaneProps) {
       )}
     </Show>
   );
-  const openNewRow = (anchor: HTMLElement) => {
+  /** A kind's Table offers its creation action as its List does, whether or not the kind has members, a type page or a loaded template yet. */
+  const newKind = () => {
     const kind = rowKind();
+    if (kind) return kind;
+    const listed = typeKind();
+    if (!listed || (query().source && query().source !== 'notes')) return undefined;
+    return listed.key in startableKinds || listed.type_id ? listed : undefined;
+  };
+  const openNewRow = (anchor: HTMLElement) => {
+    const existing = rowKind();
+    const kind = existing ?? newKind();
     if (!kind) return;
     made = undefined;
     props.onCreate(
       {
-        kind: kind.key === 'question' ? 'question' : `type:${kind.key}`,
+        // A table with a row kind keeps its request; only the note-index fallback starts work kinds as List does.
+        kind:
+          kind.key === 'question' || (!existing && (kind.key === 'task' || kind.key === 'project'))
+            ? kind.key
+            : `type:${kind.key}`,
         text: '',
         lockKind: true,
       },
@@ -1799,7 +1814,7 @@ function TableContent(props: TablePaneProps) {
       onPointerDown={props.onActivate}
       onKeyDown={keydown}
     >
-      <Show when={phone() && rowKind()}>
+      <Show when={phone() && newKind()}>
         {kind => (
           <NavEnd>
             <NavButton
@@ -1910,7 +1925,7 @@ function TableContent(props: TablePaneProps) {
               </Show>
               <RequiredGaps gaps={gaps()} name={definedFieldName} onShow={showMissing} />
             </div>
-            <Show when={rowKind()}>
+            <Show when={newKind()}>
               {kind => (
                 <Button
                   class="bordered"

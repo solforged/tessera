@@ -27,7 +27,7 @@ import { hasSplitPreview, isPhone } from '../ui/viewport';
 import './find.css';
 import { createVisualViewport } from '../ui/visual-viewport';
 import type { Command, CommandRegistry, OpenTarget, PaneId } from '../core/contract';
-import { besideKey, opensBeside } from '../core/beside';
+import { besideKey, besideNeedsWidth, keysLabel, opensBeside } from '../core/beside';
 import {
   createSharedReads,
   findMatchSegments,
@@ -69,12 +69,36 @@ type Entry =
   | { kind: 'passage'; hit: PassageHit };
 type FindScope = 'Everything' | 'Highlights' | 'Books' | 'Pages';
 
+/** Whether activating `entry` can open anything beside; tag, source and choose rows open a slip instead. */
+function usesBeside(entry: Entry): boolean {
+  if (entry.kind === 'more') return false;
+  return entry.kind !== 'create' || entry.action === 'page' || entry.action === 'question';
+}
+
 function createLabel(entry: CreateEntry, phone = false): string {
   if (entry.action === 'source') return `Add “${entry.title}” to library`;
   if (entry.action === 'tag') return `Create a note with ${entry.title}`;
   if (entry.action === 'choose') return `Create “${entry.title}” as…`;
   if (entry.action === 'page' && phone) return `Create “${entry.title}”`;
   return `Create ${entry.action === 'page' ? 'note' : entry.action} “${entry.title}”`;
+}
+
+/** A query that opens with `>` is a command search. Text that lands ahead of that marker (the caret went to the start of the field,
+ * or the marker was selected and typed or pasted over) belongs after it, so a search never turns into a note title ending in `>`.
+ * Only deleting the marker leaves command mode. Gives the query to keep and where its caret goes, or nothing when the edit stands. */
+function keepCommandMarker(previous: string, next: string): { query: string; caret: number } | undefined {
+  if (!previous.startsWith('>') || next.startsWith('>')) return undefined;
+  // What the edit put in is the front of `next` that does not share its ending with `previous`.
+  let shared = 0;
+  while (
+    shared < previous.length &&
+    shared < next.length &&
+    previous[previous.length - 1 - shared] === next[next.length - 1 - shared]
+  )
+    shared++;
+  const typed = next.slice(0, next.length - shared);
+  if (!typed) return undefined;
+  return { query: `>${typed}${previous.slice(Math.max(previous.length - shared, 1))}`, caret: 1 + typed.length };
 }
 
 /** Find or create pages, search blocks, or prefix commands with `>`. Tab drills into a result's children. */
@@ -85,6 +109,8 @@ export function Palette(props: {
   commands: CommandRegistry;
   workshop: WorkshopClient;
   noteKinds?: readonly NoteKind[];
+  /** The window has no room for a second pane: Find drops its beside hints and refuses beside chords before acting. */
+  besideUnavailable?: boolean;
   onDismiss(): void;
   onRestoreFocus(): void;
   onOpen(target: OpenTarget, beside: boolean): void;
@@ -118,6 +144,16 @@ export function Palette(props: {
   const [createError, setCreateError] = createSignal('');
   let disposed = false;
   let queryInput: HTMLInputElement | undefined;
+  // The query a composition (an IME's pending text) began on; it is settled once, when the composition ends.
+  let composedFrom: string | undefined;
+  const settleQuery = (previous: string, value: string) => {
+    const kept = keepCommandMarker(previous, value);
+    if (kept && queryInput) {
+      queryInput.value = kept.query;
+      queryInput.setSelectionRange(kept.caret, kept.caret);
+    }
+    setQuery(kept?.query ?? value);
+  };
   // A phone's Find has no highlighted row at rest, since nothing there is a keyboard cursor; one arrow key from a hardware keyboard brings it.
   const phone = isPhone();
   const [keyed, setKeyed] = createSignal(false);
@@ -500,6 +536,11 @@ export function Palette(props: {
   };
   const pick = (entry: Entry, beside: boolean) => {
     setPendingPick(undefined);
+    // Refuse before opening or creating anything, so the page stays, the query is kept and the note is never made.
+    if (beside && props.besideUnavailable && usesBeside(entry)) {
+      props.onNotice?.({ message: besideNeedsWidth });
+      return;
+    }
     if (entry.kind === 'hit') open(entry.hit, beside);
     else if (entry.kind === 'highlight' || entry.kind === 'passage') openBook(entry, beside);
     else if (entry.kind === 'more') more(entry.page);
@@ -595,8 +636,10 @@ export function Palette(props: {
         onQuery={value => {
           setCreateError('');
           setKeyed(false);
-          setQuery(value);
+          if (composedFrom === undefined) settleQuery(query(), value);
+          else setQuery(value);
         }}
+        homeEnd="rows"
         placeholder={mode() === 'search' ? 'Find or create a note' : 'Find a command'}
         inputRef={input => {
           queryInput = input;
@@ -609,9 +652,19 @@ export function Palette(props: {
               event.key === 'ArrowDown' ||
               event.key === 'ArrowUp' ||
               event.key === 'PageDown' ||
-              event.key === 'PageUp'
+              event.key === 'PageUp' ||
+              ((event.key === 'Home' || event.key === 'End') &&
+                !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey))
             )
               setKeyed(true);
+          });
+          input.addEventListener('compositionstart', () => {
+            composedFrom = query();
+          });
+          input.addEventListener('compositionend', () => {
+            const from = composedFrom;
+            composedFrom = undefined;
+            if (from !== undefined) settleQuery(from, input.value);
           });
         }}
         prefix={<Icon name={mode() === 'search' ? 'search' : 'command'} class="picker-prefix" />}
@@ -642,6 +695,7 @@ export function Palette(props: {
               workshop={props.workshop}
               readPage={readPage}
               readOpening={readOpening}
+              beside={!props.besideUnavailable}
               fields={fields.error ? [] : (fields()?.fields ?? [])}
               book={
                 selectedEntry()?.kind === 'hit'
@@ -759,6 +813,7 @@ export function Palette(props: {
               selected={selected}
               book={books().get(entry.hit.page.id)}
               noteKind={resultKind(entry.hit.page.id)}
+              beside={!props.besideUnavailable}
             />
           ) : entry.kind === 'more' ? (
             phone ? (
@@ -822,7 +877,9 @@ export function Palette(props: {
               <span class="picker-text" classList={{ 'find-make': phone && entry.action === 'page' }}>
                 {createLabel(entry, phone)}
               </span>
-              <Show when={selected && (entry.action === 'page' || entry.action === 'question')}>
+              <Show
+                when={selected && !props.besideUnavailable && (entry.action === 'page' || entry.action === 'question')}
+              >
                 <kbd class="picker-hint picker-create-hint">⇧↵ beside</kbd>
               </Show>
             </>
@@ -840,6 +897,7 @@ function HitRow(props: {
   selected: boolean;
   book?: LibraryRow;
   noteKind?: NoteKind;
+  beside: boolean;
 }) {
   const isPage = () => props.hit.block.id === props.hit.page.id;
   const phone = isPhone();
@@ -883,7 +941,7 @@ function HitRow(props: {
         </Show>
       </span>
       <Show when={isPage() && props.hit.alias}>{alias => <span class="reference-via">via {alias()}</span>}</Show>
-      <Show when={props.selected}>
+      <Show when={props.selected && props.beside}>
         <kbd class="picker-hint">{besideKey}↵ beside</kbd>
       </Show>
     </>
@@ -900,7 +958,7 @@ function CommandRow(props: { command: Command; selected: boolean }) {
         </Show>
       </span>
       <Show when={props.command.keys?.length}>
-        <kbd>{props.command.keys!.join(' / ')}</kbd>
+        <kbd>{keysLabel(props.command.keys!)}</kbd>
       </Show>
     </>
   );
@@ -926,6 +984,8 @@ function FindPreview(props: {
   workshop: WorkshopClient;
   fields: readonly FieldDefinition[];
   book?: LibraryRow;
+  /** Whether the window has room to open beside, which the footer advertises. */
+  beside: boolean;
   /** A block previews among the rows around it, so its note is read whole. */
   readPage(id: string, signal: AbortSignal): Promise<PreviewPage>;
   /** A note's own preview shows only the rows it opens with. */
@@ -1190,7 +1250,9 @@ function FindPreview(props: {
             </div>
             <footer class="find-preview-keys">
               <kbd>↵ {value().passages ? 'Open in the book' : 'Open note'}</kbd>
-              <kbd>{besideKey}↵ Beside</kbd>
+              <Show when={props.beside}>
+                <kbd>{besideKey}↵ Beside</kbd>
+              </Show>
             </footer>
           </>
         )}
@@ -1228,7 +1290,7 @@ function FindPreview(props: {
                   <kbd>↵ Run</kbd>
                 </Show>
                 <Show when={command().keys?.length}>
-                  <kbd>{command().keys!.join(' / ')}</kbd>
+                  <kbd>{keysLabel(command().keys!)}</kbd>
                 </Show>
               </footer>
             </>

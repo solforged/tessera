@@ -202,7 +202,9 @@ export function JournalHeader(props: {
                   when={agendaSummary()}
                   fallback={
                     deskError() ? (
-                      <span class="journal-tile-meta journal-tile-unavailable">Agenda unavailable</span>
+                      <span class="journal-tile-meta journal-tile-state journal-tile-unavailable">
+                        Agenda unavailable
+                      </span>
                     ) : (
                       <Placeholder />
                     )
@@ -220,7 +222,7 @@ export function JournalHeader(props: {
                           </Show>
                         </small>
                       </span>
-                      <span class="journal-tile-meta">
+                      <span class="journal-tile-meta" classList={{ 'journal-tile-state': !summary().next }}>
                         <Show
                           when={summary().next}
                           fallback={summary().planned ? 'Nothing else planned today' : 'Nothing planned today'}
@@ -260,7 +262,9 @@ export function JournalHeader(props: {
                   when={desk()}
                   fallback={
                     deskError() ? (
-                      <span class="journal-tile-meta journal-tile-unavailable">Review unavailable</span>
+                      <span class="journal-tile-meta journal-tile-state journal-tile-unavailable">
+                        Review unavailable
+                      </span>
                     ) : (
                       <Placeholder />
                     )
@@ -272,7 +276,9 @@ export function JournalHeader(props: {
                         {counts().due}
                         <small>due</small>
                       </span>
-                      <span class="journal-tile-meta">{counts().due ? 'Start the due queue' : 'All caught up'}</span>
+                      <span class="journal-tile-meta journal-tile-state">
+                        {counts().due ? 'Start the due queue' : 'All caught up'}
+                      </span>
                     </>
                   )}
                 </Show>
@@ -296,7 +302,7 @@ export function JournalHeader(props: {
                     reading() === undefined && !readingError() ? (
                       <Placeholder />
                     ) : (
-                      <span class="journal-tile-meta journal-tile-unavailable">
+                      <span class="journal-tile-meta journal-tile-state journal-tile-unavailable">
                         {readingError() ? 'Reading unavailable' : 'No book in progress'}
                       </span>
                     )

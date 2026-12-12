@@ -134,6 +134,8 @@
     padding-right: calc(var(--space-4) + 1px);
   }
   .fields-index tbody tr {
+    /* A revealed row must clear the sticky header. */
+    scroll-margin-block: var(--row-height);
     transition: background-color var(--motion-fast) var(--motion-ease);
   }
   .fields-index tbody tr:hover,

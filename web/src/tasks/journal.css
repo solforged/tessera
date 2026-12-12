@@ -616,6 +616,13 @@
       white-space: nowrap;
       text-overflow: ellipsis;
     }
+    /* Built-in states and actions are short sentences; wrap them to two lines rather than cut them off. */
+    .journal-tile > .journal-tile-state {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+    }
     .journal-reading-text > .journal-reading-chapter {
       display: none;
     }
