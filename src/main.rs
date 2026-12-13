@@ -4,10 +4,18 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 
-use tessera::config::{self, AppConfig};
+use tessera::areas::{
+    area_status, create_area, is_mounted, lock_area, restore_area, sync_area, unlock_area,
+};
+use tessera::config::{self, AppConfig, is_agent_env};
 use tessera::daemon::{self, DaemonClient, DaemonRequest};
-use tessera::error::{Result, validation};
+use tessera::error::{Result, TesseraError, validation};
 use tessera::fsrs::{self, Grade};
+use tessera::git_sync::{
+    DEFAULT_SYNC_INTERVAL, git_sync_status, install_sync_schedule, sync_default,
+    sync_schedule_status, uninstall_sync_schedule,
+};
+use tessera::hooks;
 use tessera::index::{
     AgendaView, CardUnitDetail, CardUnitRow, EntryDetail, EntrySummary, RebuildStats, ReviewStats,
     SummaryCounts, TaskFilter, TriageItem,
@@ -19,6 +27,11 @@ use tessera::ops::{
 };
 use tessera::ui::hub::{self, HubTab};
 use tessera::ui::show;
+use tessera::wiki_compat::{self, read_body_input};
+use tessera::wiki_ops::{
+    self, CaptureRequest, DeprecateRequest, LintLevel, format_recall, init_wiki, lint, read_now,
+    read_recent, recall_entries, reindex_indexes, verify, write_now,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -210,6 +223,23 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Run a fast-path agent harness lifecycle hook (`agy` or `claude`)
+    Hook {
+        /// Target harness (`agy` or `claude`)
+        target: String,
+    },
+    /// Sync the default-space wiki Git repository with a remote
+    Sync {
+        #[command(subcommand)]
+        cmd: Option<SyncCmd>,
+    },
+    /// Manage encrypted private areas (`status`, `create`, `unlock`, `lock`, `sync`, `restore`)
+    Area {
+        #[command(subcommand)]
+        cmd: Option<AreaCmd>,
+    },
+    /// Print the active wiki root directory
+    Root,
 }
 
 #[derive(Debug, Subcommand)]
@@ -491,6 +521,190 @@ enum WikiCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Create a new OKF v0.3 wiki at the configured root
+    Init,
+    /// Create or update an OKF entry as a draft
+    Capture(Box<WikiCaptureArgs>),
+    /// Retire an OKF entry (`status: deprecated`)
+    Deprecate {
+        id: String,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        superseded_by: Option<String>,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record human verification on an OKF draft (`status: stable`)
+    Verify {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read or replace `now.md`
+    Now {
+        words: Vec<String>,
+        #[arg(long)]
+        set: bool,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        body_file: Option<String>,
+        #[arg(long)]
+        stale_after: Option<String>,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show recent `log.md` entries
+    Recent {
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lexical prompt recall against titles and aliases
+    Recall {
+        words: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check OKF v0.3 conformance, links, and staleness
+    Lint {
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Regenerate OKF `index.md` files
+    Index,
+}
+
+#[derive(Debug, clap::Args)]
+struct WikiCaptureArgs {
+    #[arg(long)]
+    by: Option<String>,
+    #[arg(long)]
+    id: Option<String>,
+    #[arg(long = "type")]
+    entry_type: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    description: Option<String>,
+    #[arg(long = "alias")]
+    aliases: Vec<String>,
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    #[arg(long = "source")]
+    sources: Vec<String>,
+    #[arg(long)]
+    replace_lists: bool,
+    #[arg(long)]
+    body: Option<String>,
+    #[arg(long)]
+    body_file: Option<String>,
+    #[arg(long)]
+    resource: Option<String>,
+    #[arg(long)]
+    stale_after: Option<String>,
+    #[arg(long)]
+    slug: Option<String>,
+    #[arg(long)]
+    preview: bool,
+    #[arg(long)]
+    if_match: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum SyncCmd {
+    Run {
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        pull: bool,
+        #[arg(long)]
+        push: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Status {
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Schedule {
+        action: Option<String>,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        interval: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AreaCmd {
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    Create {
+        name: String,
+    },
+    Unlock {
+        name: String,
+    },
+    Lock {
+        name: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        sync: bool,
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        allow_dirty: bool,
+    },
+    Sync {
+        name: String,
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        pull: bool,
+        #[arg(long)]
+        push: bool,
+        #[arg(long)]
+        allow_dirty: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Restore {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -579,9 +793,53 @@ impl ExecCtx {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    // Fast synchronous path for `wiki` argv0 compatibility and `hook <agy|claude>` without starting Tokio.
+    let raw_args: Vec<String> = std::env::args().collect();
+    let invoked_as_wiki = raw_args
+        .first()
+        .and_then(|s| std::path::Path::new(s).file_name())
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name == "wiki");
+
+    if raw_args.get(1).map(String::as_str) == Some("hook")
+        && !raw_args.iter().any(|a| a == "--help" || a == "-h")
+        && let Some(target) = raw_args.get(2)
+    {
+        return match hooks::run_hook_stdio(target, None) {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(2)
+            }
+        };
+    }
+
+    if invoked_as_wiki {
+        return match wiki_compat::run_wiki_compat() {
+            Ok(0) => ExitCode::SUCCESS,
+            Ok(code) => ExitCode::from(code as u8),
+            Err(err) => {
+                eprintln!("wiki: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
@@ -806,6 +1064,15 @@ async fn run() -> Result<()> {
                 let rec: UndoReceipt = serde_json::from_value(val)?;
                 println!("Undid: {}", rec.summary);
             }
+        }
+        Commands::Hook { target } => {
+            let out = hooks::run_hook_stdio(&target, ctx.root_override.as_deref())?;
+            println!("{out}");
+        }
+        Commands::Sync { cmd } => handle_sync(&ctx, cmd).await?,
+        Commands::Area { cmd } => handle_area(&ctx, cmd)?,
+        Commands::Root => {
+            println!("{}", ctx.cfg.wiki_root.display());
         }
     }
     Ok(())
@@ -1499,6 +1766,471 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
                 println!("{}", d.entry.body.trim());
             } else {
                 println!("Entry \"{id}\" not found.");
+            }
+        }
+        WikiCmd::Init => {
+            init_wiki(&ctx.cfg.wiki_root, &ctx.cfg.human, ctx.commit_git)?;
+            println!("Created the wiki in {}", ctx.cfg.wiki_root.display());
+        }
+        WikiCmd::Capture(args) => {
+            let actor = ctx.cfg.infer_actor(args.by.as_deref());
+            let body_text = if args.body.is_some() || args.body_file.is_some() {
+                Some(read_body_input(args.body, args.body_file, &[])?)
+            } else {
+                None
+            };
+            let rec = wiki_ops::capture(
+                &ctx.cfg,
+                CaptureRequest {
+                    by: actor,
+                    id: args.id,
+                    entry_type: args.entry_type,
+                    title: args.title,
+                    description: args.description,
+                    body: body_text,
+                    aliases: (!args.aliases.is_empty()).then_some(args.aliases),
+                    tags: (!args.tags.is_empty()).then_some(args.tags),
+                    sources: (!args.sources.is_empty()).then_some(args.sources),
+                    replace_lists: args.replace_lists,
+                    resource: args.resource,
+                    stale_after: args.stale_after,
+                    slug: args.slug,
+                    area: Some(ctx.area.clone()),
+                    preview: args.preview,
+                    if_match: args.if_match,
+                    ..Default::default()
+                },
+                ctx.commit_git,
+            )?;
+            if !args.preview && ctx.area == "default" {
+                let _ = ctx.call(DaemonRequest::Reindex).await;
+            }
+            if args.json || args.preview {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                let verb = if rec.created { "Created" } else { "Updated" };
+                println!("{verb} {} as a draft: {}", rec.id, rec.path.display());
+                for w in &rec.warnings {
+                    println!("Warning: {w}");
+                }
+            }
+        }
+        WikiCmd::Deprecate {
+            id,
+            by,
+            superseded_by,
+            preview,
+            if_match,
+            json,
+        } => {
+            let actor = ctx.cfg.infer_actor(by.as_deref());
+            let rec = wiki_ops::deprecate(
+                &ctx.cfg,
+                DeprecateRequest {
+                    id,
+                    by: actor,
+                    superseded_by,
+                    area: Some(ctx.area.clone()),
+                    preview,
+                    if_match,
+                },
+                ctx.commit_git,
+            )?;
+            if !preview && ctx.area == "default" {
+                let _ = ctx.call(DaemonRequest::Reindex).await;
+            }
+            if json || preview {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!("Deprecated {}", rec.id);
+            }
+        }
+        WikiCmd::Verify { id, yes, json } => {
+            if is_agent_env() {
+                return Err(TesseraError::Policy(
+                    "verify records a person's review and cannot run inside an agent session"
+                        .into(),
+                ));
+            }
+            let confirmed =
+                yes || std::env::var("MEMORY_WIKI_HUMAN_CONFIRMED").as_deref() == Ok("1");
+            if !confirmed {
+                use std::io::{IsTerminal, Write};
+                if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                    return Err(TesseraError::Policy(
+                        "verify records a person's review, so it needs a terminal".into(),
+                    ));
+                }
+                print!("Record {} as having confirmed {id}? [y/N] ", ctx.cfg.human);
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    println!("Not verified.");
+                    return Ok(());
+                }
+            }
+            let rec = verify(&ctx.cfg, &ctx.area, &id, &ctx.cfg.human, ctx.commit_git)?;
+            if ctx.area == "default" {
+                let _ = ctx.call(DaemonRequest::Reindex).await;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!("Verified {}: {}, {}", rec.id, rec.status, rec.tier.as_str());
+            }
+        }
+        WikiCmd::Now {
+            words,
+            set,
+            body,
+            body_file,
+            stale_after,
+            preview,
+            if_match,
+            json,
+        } => {
+            if set {
+                let content = read_body_input(body, body_file, &words)?;
+                let page = write_now(
+                    &ctx.cfg,
+                    &ctx.area,
+                    &content,
+                    stale_after.as_deref(),
+                    preview,
+                    if_match.as_deref(),
+                    ctx.commit_git,
+                )?;
+                if json || preview {
+                    println!("{}", serde_json::to_string_pretty(&page)?);
+                } else {
+                    println!(
+                        "Updated {} ({}/{} bytes, refresh {}).",
+                        page.ref_path,
+                        page.bytes,
+                        page.limit,
+                        page.stale_after.as_deref().unwrap_or("never")
+                    );
+                }
+            } else {
+                let now_ms = Timestamp::now().as_millisecond();
+                let pages = read_now(&ctx.cfg, std::slice::from_ref(&ctx.area), now_ms)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&pages)?);
+                } else if pages.is_empty() {
+                    println!("No now.md in {}.", ctx.area);
+                } else {
+                    for p in pages {
+                        println!(
+                            "{} ({}/{} bytes)\n\n{}",
+                            p.ref_path, p.bytes, p.limit, p.text
+                        );
+                    }
+                }
+            }
+        }
+        WikiCmd::Recent { limit, json } => {
+            let items = read_recent(&ctx.cfg, std::slice::from_ref(&ctx.area), limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else if items.is_empty() {
+                println!("No log entries yet.");
+            } else {
+                for it in items {
+                    println!("{}  {}", it.date, it.entry);
+                }
+            }
+        }
+        WikiCmd::Recall { words, json } => {
+            let prompt = if words.is_empty() {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin().read_to_string(&mut buf)?;
+                buf
+            } else {
+                words.join(" ")
+            };
+            let now_ms = Timestamp::now().as_millisecond();
+            let areas = vec![ctx.area.clone()];
+            let now_text: String = read_now(&ctx.cfg, &areas, now_ms)?
+                .into_iter()
+                .map(|p| p.text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let entries = wiki_compat::load_entries(&ctx.cfg, &areas, now_ms)?;
+            let hits = recall_entries(&ctx.cfg, &entries, &prompt, &now_text, 8);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else if !hits.is_empty() {
+                println!("{}", format_recall(&hits));
+            }
+        }
+        WikiCmd::Lint { strict, json } => {
+            let now_ms = Timestamp::now().as_millisecond();
+            let findings = lint(&ctx.cfg, std::slice::from_ref(&ctx.area), now_ms)?;
+            let errors = findings
+                .iter()
+                .filter(|f| f.level == LintLevel::Error)
+                .count();
+            let warnings = findings
+                .iter()
+                .filter(|f| f.level == LintLevel::Warning)
+                .count();
+            let notes = findings
+                .iter()
+                .filter(|f| f.level == LintLevel::Info)
+                .count();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&findings)?);
+            } else {
+                for f in &findings {
+                    println!("{:<7} {}: {}", f.level.as_str(), f.rel, f.message);
+                }
+                println!("{errors} errors, {warnings} warnings, {notes} notes");
+            }
+            if errors > 0 || (strict && warnings > 0) {
+                return Err(validation("wiki lint reported failures"));
+            }
+        }
+        WikiCmd::Index => {
+            let written =
+                reindex_indexes(&ctx.cfg, std::slice::from_ref(&ctx.area), ctx.commit_git)?;
+            if written.is_empty() {
+                println!("Every index.md is current.");
+            } else {
+                for p in written {
+                    println!("{}", p.display());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_sync(ctx: &ExecCtx, cmd: Option<SyncCmd>) -> Result<()> {
+    if ctx.area != "default" {
+        return Err(validation(
+            "sync operates on the default space only (use `tessera area sync <name>`)",
+        ));
+    }
+    match cmd.unwrap_or(SyncCmd::Run {
+        remote: "origin".into(),
+        pull: false,
+        push: false,
+        json: false,
+    }) {
+        SyncCmd::Run {
+            remote,
+            pull,
+            push,
+            json,
+        } => {
+            let outcome = sync_default(&ctx.cfg, &remote, pull, push, None)?;
+            if outcome.pulled {
+                let _ = ctx.call(DaemonRequest::Reindex).await;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else if outcome.status == "skipped" {
+                println!(
+                    "sync skipped: {}",
+                    outcome.reason.as_deref().unwrap_or("unknown")
+                );
+            } else {
+                println!(
+                    "Synced {} ({}, pulled={}, pushed={})",
+                    outcome.branch,
+                    outcome.merge_mode.as_deref().unwrap_or("up-to-date"),
+                    outcome.pulled,
+                    outcome.pushed
+                );
+            }
+        }
+        SyncCmd::Status { remote, json } => {
+            let st = git_sync_status(&ctx.cfg, &remote, None)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            } else {
+                println!(
+                    "Remote:   {} ({})",
+                    st.remote,
+                    st.remote_url.as_deref().unwrap_or("not configured")
+                );
+                println!(
+                    "Branch:   {} (ahead {}, behind {}{})",
+                    st.branch.as_deref().unwrap_or("detached"),
+                    st.ahead,
+                    st.behind,
+                    if st.dirty { ", dirty" } else { "" }
+                );
+                println!(
+                    "Schedule: {} ({}, {})",
+                    if st.schedule.loaded {
+                        "loaded"
+                    } else if st.schedule.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    },
+                    st.schedule.backend,
+                    st.schedule.label
+                );
+            }
+        }
+        SyncCmd::Schedule {
+            action,
+            remote,
+            interval,
+            json,
+        } => match action.as_deref().unwrap_or("status") {
+            "status" => {
+                let st = sync_schedule_status();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!(
+                        "{}: installed={}, loaded={}",
+                        st.label, st.installed, st.loaded
+                    );
+                }
+            }
+            "install" => {
+                let st = install_sync_schedule(
+                    &ctx.cfg,
+                    &remote,
+                    interval.unwrap_or(DEFAULT_SYNC_INTERVAL),
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("Installed {} at {}", st.label, st.path.display());
+                }
+            }
+            "uninstall" => {
+                let removed = uninstall_sync_schedule()?;
+                println!(
+                    "{}",
+                    if removed {
+                        "Uninstalled sync schedule."
+                    } else {
+                        "Sync schedule was not installed."
+                    }
+                );
+            }
+            other => return Err(validation(format!("unknown schedule action \"{other}\""))),
+        },
+    }
+    Ok(())
+}
+
+fn handle_area(ctx: &ExecCtx, cmd: Option<AreaCmd>) -> Result<()> {
+    match cmd.unwrap_or(AreaCmd::Status { json: false }) {
+        AreaCmd::Status { json } => {
+            let states = area_status(&ctx.cfg);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&states)?);
+            } else if states.is_empty() {
+                println!("No private areas configured.");
+            } else {
+                for st in states {
+                    let s = if !st.exists {
+                        "not created"
+                    } else if st.mounted {
+                        "unlocked"
+                    } else {
+                        "locked"
+                    };
+                    println!("{} [{}]: {s}", st.name, st.backend);
+                }
+            }
+        }
+        AreaCmd::Create { name } => {
+            create_area(&ctx.cfg, &name)?;
+            println!("Created private area {name} (left locked).");
+        }
+        AreaCmd::Unlock { name } => {
+            let changed = unlock_area(&ctx.cfg, &name)?;
+            println!(
+                "{}",
+                if changed {
+                    format!("Unlocked {name}.")
+                } else {
+                    format!("{name} is already unlocked.")
+                }
+            );
+        }
+        AreaCmd::Lock {
+            name,
+            all,
+            force,
+            sync,
+            remote,
+            allow_dirty,
+        } => {
+            let names: Vec<String> = if all {
+                ctx.cfg.private_areas.iter().cloned().collect()
+            } else if let Some(n) = name {
+                vec![n]
+            } else {
+                return Err(validation("area lock needs <name> or --all"));
+            };
+            for area_name in names {
+                if sync && is_mounted(&ctx.cfg.wiki_root, &area_name) {
+                    let _ = sync_area(
+                        &ctx.cfg,
+                        &area_name,
+                        remote.as_deref(),
+                        force,
+                        false,
+                        false,
+                        allow_dirty,
+                    )?;
+                }
+                if lock_area(&ctx.cfg, &area_name, force)? {
+                    println!("Locked {area_name}.");
+                }
+            }
+        }
+        AreaCmd::Sync {
+            name,
+            remote,
+            force,
+            pull,
+            push,
+            allow_dirty,
+            json,
+        } => {
+            let rec = sync_area(
+                &ctx.cfg,
+                &name,
+                remote.as_deref(),
+                force,
+                pull,
+                push,
+                allow_dirty,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!(
+                    "Synced area {} (pulled={}, pushed={})",
+                    rec.area,
+                    rec.pulled.len(),
+                    rec.pushed
+                );
+            }
+        }
+        AreaCmd::Restore {
+            name,
+            from,
+            remote,
+            json,
+        } => {
+            let rec = restore_area(&ctx.cfg, &name, from.as_deref(), remote.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!("Restored {} from {} ({})", rec.area, rec.source, rec.branch);
             }
         }
     }

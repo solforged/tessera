@@ -400,6 +400,146 @@ localCommand("lookup", "Tessera: Look up…", "search", function(_cx: WindowCx)
 	end)
 end)
 
+-- Window-only gated private area commands: private entries never enter host blocks,
+-- the persistent TSP hub, or Carly tools.
+type AreaStateRow = {
+	name: string,
+	backend: string,
+	mountpoint: string,
+	exists: boolean,
+	mounted: boolean,
+}
+
+local UNLOCK_MS = 120000
+
+localCommand("lookup-private", "Tessera: Look up private…", "lock", function(_cx: WindowCx)
+	tessera({ "area", "status", "--json" }, QUICK_MS, function(run, fresh)
+		if not run.ok then
+			fresh:toast("error", "Could not check private areas.")
+			return
+		end
+		local areas = decodeJson(run.out) :: { AreaStateRow }?
+		if areas == nil then
+			fresh:toast("error", "Could not read private area states.")
+			return
+		end
+		local unlocked: { AreaStateRow } = {}
+		for _, a in areas do
+			if a.mounted then
+				table.insert(unlocked, a)
+			end
+		end
+		if #unlocked == 0 then
+			fresh:toast("info", "No private area is unlocked.", "Run Tessera: Unlock private area… first.")
+			return
+		end
+		local chosenArea = unlocked[1]
+		local function pickEntryIn(area: AreaStateRow, pickCx: WindowCx)
+			tessera({ "--direct", "--area", area.name, "wiki", "list", "--json" }, LIST_MS, function(lrun, lcx)
+				if not lrun.ok then
+					lcx:toast("error", "Could not list private entries.")
+					return
+				end
+				local entries = decodeJson(lrun.out) :: { EntrySummary }?
+				if entries == nil or #entries == 0 then
+					lcx:toast("info", `No entries in {area.name}.`)
+					return
+				end
+				local items: { PickItem } = table.create(#entries)
+				for i, entry in entries do
+					local meta: { string } = { area.name, entry.entry_type, entry.status }
+					if entry.description ~= "" then
+						table.insert(meta, entry.description)
+					end
+					items[i] = {
+						label = entry.title,
+						detail = table.concat(meta, " · "),
+						path = `{area.mountpoint}/{entry.id}.md`,
+					}
+				end
+				lcx:pick({
+					items = items,
+					placeholder = `Private entries ({area.name})`,
+					icon = "lock",
+					action = "open",
+				}):next(function(item: PickItem?, _err: string?, openCx: WindowCx?)
+					if item ~= nil and openCx ~= nil then
+						openCx:open(item.path :: string, "preview")
+					end
+				end)
+			end)
+		end
+		if #unlocked == 1 then
+			pickEntryIn(chosenArea, fresh)
+		else
+			local areaItems: { PickItem } = table.create(#unlocked)
+			for i, a in unlocked do
+				areaItems[i] = { label = a.name, detail = a.backend, area = a }
+			end
+			fresh:pick({
+				items = areaItems,
+				placeholder = "Choose unlocked private area",
+				icon = "lock",
+				action = "open",
+			}):next(function(item: PickItem?, _err: string?, nextCx: WindowCx?)
+				if item ~= nil and nextCx ~= nil then
+					pickEntryIn(item.area :: AreaStateRow, nextCx)
+				end
+			end)
+		end
+	end)
+end)
+
+localCommand("unlock-area", "Tessera: Unlock private area…", "lock", function(_cx: WindowCx)
+	tessera({ "area", "status", "--json" }, QUICK_MS, function(run, fresh)
+		if not run.ok then
+			fresh:toast("error", "Could not check private areas.")
+			return
+		end
+		local areas = decodeJson(run.out) :: { AreaStateRow }?
+		if areas == nil then
+			return
+		end
+		local items: { PickItem } = {}
+		for _, a in areas do
+			if a.exists and not a.mounted then
+				table.insert(items, { label = a.name, detail = a.backend })
+			end
+		end
+		if #items == 0 then
+			fresh:toast("info", "No locked private areas to unlock.")
+			return
+		end
+		fresh:pick({
+			items = items,
+			placeholder = "Unlock a private area",
+			icon = "lock",
+			action = "unlock",
+		}):next(function(item: PickItem?, _err: string?, _nextCx: WindowCx?)
+			if item == nil then
+				return
+			end
+			tessera({ "area", "unlock", "--", item.label }, UNLOCK_MS, function(urun, doneCx)
+				if urun.ok then
+					doneCx:toast("success", if urun.out ~= "" then urun.out else `Unlocked {item.label}`)
+				else
+					doneCx:toast("error", "Could not unlock private area", urun.err)
+				end
+			end)
+		end)
+	end)
+end)
+
+localCommand("lock-areas", "Tessera: Lock private areas", "lock", function(_cx: WindowCx)
+	tessera({ "area", "lock", "--all" }, QUICK_MS, function(run, fresh)
+		if run.ok then
+			fresh:toast("success", if run.out ~= "" then run.out else "Locked private areas")
+		else
+			fresh:toast("error", "Could not lock private areas.")
+		end
+	end)
+end)
+
 -- ---- Carly exports (desktop only, default space only) ----
 
 if tern.carly then

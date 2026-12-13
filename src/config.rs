@@ -1,19 +1,120 @@
 //! Wiki root discovery, `.memory-wiki.yml` / `.memory-wiki.local.yml` loading,
-//! host slug normalization, and hosted-agent private-area guardrails.
+//! host slug normalization, area/sync/dream configuration, and hosted-agent guardrails.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
-use serde_yaml_ng::Value;
+use serde::{Deserialize, Serialize};
+use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::{Result, TesseraError, validation};
 
 pub const CONFIG_FILE: &str = ".memory-wiki.yml";
 pub const LEGACY_CONFIG_FILE: &str = ".llm-wiki.yml";
 pub const LOCAL_CONFIG_FILE: &str = ".memory-wiki.local.yml";
+pub const VAULT_DIR: &str = ".vaults";
+pub const NOW_LIMIT: usize = 2000;
+
+pub const DEFAULT_LOCAL_PROVIDERS: &[&str] = &["llama.cpp", "lm-studio", "ollama", "local"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SecretSource {
+    #[default]
+    None,
+    Literal(String),
+    Command(Vec<String>),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncConfig {
+    pub remote: Option<String>,
+    pub username: SecretSource,
+    pub password: Option<Vec<String>>,
+    pub host: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AreaConfig {
+    pub name: String,
+    /// macOS AES-256 APFS `.sparsebundle` path.
+    pub image: PathBuf,
+    /// Linux `gocryptfs` encrypted cipherdir path.
+    pub vault: PathBuf,
+    pub size: String,
+    pub passphrase: Option<Vec<String>>,
+    pub age_recipients: Vec<String>,
+    pub age_identity: Option<Vec<String>>,
+    pub sync: SyncConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DreamRole {
+    Standalone,
+    Primary,
+    Leaf,
+}
+
+impl DreamRole {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standalone" => Some(Self::Standalone),
+            "primary" => Some(Self::Primary),
+            "leaf" => Some(Self::Leaf),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standalone => "standalone",
+            Self::Primary => "primary",
+            Self::Leaf => "leaf",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DreamConfig {
+    pub role: DreamRole,
+    pub primary: Option<String>,
+    pub remote: String,
+    pub model: String,
+    pub thinking: Option<String>,
+    pub window: String,
+    pub slots: Vec<String>,
+    pub exclude_paths: Vec<String>,
+    pub repo_roots: Vec<String>,
+    pub max_writes: usize,
+    pub max_task_proposals: usize,
+    pub max_card_proposals: usize,
+    pub max_input_chars: usize,
+    pub min_turns: usize,
+}
+
+impl Default for DreamConfig {
+    fn default() -> Self {
+        Self {
+            role: DreamRole::Standalone,
+            primary: None,
+            remote: "origin".into(),
+            model: "openai-codex/gpt-6.1-terra".into(),
+            thinking: Some("medium".into()),
+            window: "02:00-06:00".into(),
+            slots: vec!["03:15".into(), "05:00".into()],
+            exclude_paths: Vec::new(),
+            repo_roots: vec!["~/src".into()],
+            max_writes: 8,
+            max_task_proposals: 5,
+            max_card_proposals: 6,
+            max_input_chars: 48_000,
+            min_turns: 3,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -22,6 +123,11 @@ pub struct AppConfig {
     pub human: String,
     pub host: String,
     pub private_areas: BTreeSet<String>,
+    pub areas: BTreeMap<String, AreaConfig>,
+    pub local_providers: Vec<String>,
+    pub now_limit: usize,
+    pub sync: SyncConfig,
+    pub dream: DreamConfig,
     pub default_only: bool,
 }
 
@@ -52,21 +158,76 @@ impl AppConfig {
             .or_else(|| string_field(&base, "human"))
             .unwrap_or_else(|| format!("human:{}", current_username()));
 
-        let config_host = nested_string_field(&local, "sync", "host")
-            .or_else(|| nested_string_field(&base, "sync", "host"));
-        let host = normalize_host(config_host.as_deref().unwrap_or(&default_host_raw()));
+        let base_sync = parse_sync(get_map(&base, "sync"), None)?;
+        let sync = parse_sync(get_map(&local, "sync"), Some(&base_sync))?;
 
+        let host = normalize_host(sync.host.as_deref().unwrap_or(&default_host_raw()));
+
+        let local_providers = string_list_field(&local, "local_providers")
+            .or_else(|| string_list_field(&base, "local_providers"))
+            .unwrap_or_else(|| {
+                DEFAULT_LOCAL_PROVIDERS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect()
+            });
+
+        let now_limit = usize_field(&local, "now_limit")
+            .or_else(|| usize_field(&base, "now_limit"))
+            .unwrap_or(NOW_LIMIT)
+            .max(100);
+
+        let merged_dream = merge_mappings(get_map(&base, "dream"), get_map(&local, "dream"));
+        let dream = parse_dream(merged_dream.as_ref(), &host)?;
+
+        let mut areas = BTreeMap::new();
         let mut private_areas = BTreeSet::new();
+        let mut area_names = BTreeSet::new();
         for mapping in [&base, &local] {
-            if let Some(Value::Mapping(areas)) = mapping.get(Value::String("areas".into())) {
-                for key in areas.keys() {
+            if let Some(a_map) = get_map(mapping, "areas") {
+                for key in a_map.keys() {
                     if let Some(name) = key.as_str()
                         && !name.is_empty()
                     {
-                        private_areas.insert(name.to_owned());
+                        area_names.insert(name.to_owned());
                     }
                 }
             }
+        }
+        for name in area_names {
+            let base_entry = get_map(&base, "areas").and_then(|m| get_map(m, &name));
+            let local_entry = get_map(&local, "areas").and_then(|m| get_map(m, &name));
+            let merged = merge_mappings(base_entry, local_entry).unwrap_or_default();
+
+            let image_raw = string_field(&merged, "image")
+                .unwrap_or_else(|| format!("{VAULT_DIR}/{name}.sparsebundle"));
+            let vault_raw = string_field(&merged, "vault")
+                .unwrap_or_else(|| format!("{VAULT_DIR}/{name}.gocryptfs"));
+            let size = string_field(&merged, "size").unwrap_or_else(|| "2g".into());
+            let passphrase = command_list_field(&merged, "passphrase")?;
+            let age_recipients = parse_recipients(&merged)?;
+            let age_identity = command_list_field(&merged, "age_identity")?;
+            let area_sync_base =
+                parse_sync(base_entry.and_then(|m| get_map(m, "sync")), Some(&sync))?;
+            let area_sync = parse_sync(
+                local_entry.and_then(|m| get_map(m, "sync")),
+                Some(&area_sync_base),
+            )?;
+
+            private_areas.insert(name.clone());
+            areas.insert(
+                name.clone(),
+                AreaConfig {
+                    name,
+                    image: resolve_under(&wiki_root, &image_raw),
+                    vault: resolve_under(&wiki_root, &vault_raw),
+                    size,
+                    passphrase,
+                    age_recipients,
+                    age_identity,
+                    sync: area_sync,
+                },
+            );
         }
 
         Ok(Self {
@@ -75,6 +236,11 @@ impl AppConfig {
             human,
             host,
             private_areas,
+            areas,
+            local_providers,
+            now_limit,
+            sync,
+            dream,
             default_only: detect_default_only(),
         })
     }
@@ -114,17 +280,23 @@ impl AppConfig {
         if let Some(actor) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
             return actor.to_owned();
         }
+        if let Ok(actor) = env::var("MEMORY_WIKI_ACTOR") {
+            let trimmed = actor.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
         if env::var_os("ANTIGRAVITY_AGENT").is_some() {
             return "antigravity/cli".into();
         }
         if env::var_os("CLAUDECODE").is_some() {
-            return "claude/cli".into();
-        }
-        if env::var_os("OMP_PROFILE").is_some() {
-            return "omp/cli".into();
+            return "claude-code/cli".into();
         }
         if env::var_os("PI_CODING_AGENT_DIR").is_some() {
             return "pi/cli".into();
+        }
+        if env::var_os("OMP_PROFILE").is_some() {
+            return "omp/cli".into();
         }
         self.human.clone()
     }
@@ -188,13 +360,49 @@ pub fn default_cache_dir() -> Result<PathBuf> {
     Ok(base.cache_dir().join("tessera"))
 }
 
-pub fn detect_default_only() -> bool {
-    if let Ok(flag) = env::var("MEMORY_WIKI_DEFAULT_ONLY") {
-        let lower = flag.trim().to_ascii_lowercase();
-        if lower == "1" || lower == "true" {
-            return true;
+/// Shared XDG cache root for `memory-wiki` compatibility (`hooks/`, `sync/`, `dream/`).
+pub fn shared_wiki_cache_dir() -> PathBuf {
+    if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("memory-wiki");
         }
     }
+    if let Some(base) = BaseDirs::new() {
+        return base.cache_dir().join("memory-wiki");
+    }
+    PathBuf::from("/tmp/memory-wiki-cache")
+}
+
+pub fn home_dir() -> PathBuf {
+    if let Ok(home) = env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home);
+    }
+    BaseDirs::new()
+        .map(|b| b.home_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
+    if raw == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+pub fn is_agent_env() -> bool {
+    env::var_os("ANTIGRAVITY_AGENT").is_some()
+        || env::var_os("CLAUDECODE").is_some()
+        || env::var_os("PI_CODING_AGENT_DIR").is_some()
+        || env::var_os("OMP_PROFILE").is_some()
+}
+
+pub fn is_hosted_agent_env() -> bool {
     if env::var_os("ANTIGRAVITY_AGENT").is_some() {
         return true;
     }
@@ -205,6 +413,16 @@ pub fn detect_default_only() -> bool {
         }
     }
     false
+}
+
+pub fn detect_default_only() -> bool {
+    if let Ok(flag) = env::var("MEMORY_WIKI_DEFAULT_ONLY") {
+        let lower = flag.trim().to_ascii_lowercase();
+        if lower == "1" || lower == "true" {
+            return true;
+        }
+    }
+    is_hosted_agent_env()
 }
 
 pub fn is_loopback_url(url: &str) -> bool {
@@ -278,7 +496,12 @@ pub fn normalize_host(raw: &str) -> String {
     }
 }
 
-fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml_ng::Mapping>> {
+fn resolve_under(root: &Path, raw: &str) -> PathBuf {
+    let p = expand_tilde(raw, &home_dir());
+    if p.is_absolute() { p } else { root.join(p) }
+}
+
+fn read_yaml_mapping(path: &Path) -> Result<Option<Mapping>> {
     let raw = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -289,7 +512,7 @@ fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml_ng::Mapping>> {
         message: err.to_string(),
     })?;
     match val {
-        Value::Null => Ok(Some(serde_yaml_ng::Mapping::new())),
+        Value::Null => Ok(Some(Mapping::new())),
         Value::Mapping(map) => Ok(Some(map)),
         _ => Err(TesseraError::Yaml {
             path: path.to_path_buf(),
@@ -298,7 +521,25 @@ fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml_ng::Mapping>> {
     }
 }
 
-fn string_field(map: &serde_yaml_ng::Mapping, key: &str) -> Option<String> {
+fn get_map<'a>(map: &'a Mapping, key: &str) -> Option<&'a Mapping> {
+    map.get(Value::String(key.into()))
+        .and_then(Value::as_mapping)
+}
+
+fn merge_mappings(base: Option<&Mapping>, local: Option<&Mapping>) -> Option<Mapping> {
+    if base.is_none() && local.is_none() {
+        return None;
+    }
+    let mut merged = base.cloned().unwrap_or_default();
+    if let Some(loc) = local {
+        for (k, v) in loc {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    Some(merged)
+}
+
+fn string_field(map: &Mapping, key: &str) -> Option<String> {
     map.get(Value::String(key.into()))
         .and_then(Value::as_str)
         .map(str::trim)
@@ -306,11 +547,197 @@ fn string_field(map: &serde_yaml_ng::Mapping, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn nested_string_field(map: &serde_yaml_ng::Mapping, section: &str, key: &str) -> Option<String> {
-    let sub = map
-        .get(Value::String(section.into()))
-        .and_then(Value::as_mapping)?;
-    string_field(sub, key)
+fn usize_field(map: &Mapping, key: &str) -> Option<usize> {
+    map.get(Value::String(key.into()))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+}
+
+fn string_list_field(map: &Mapping, key: &str) -> Option<Vec<String>> {
+    let seq = map.get(Value::String(key.into()))?.as_sequence()?;
+    let mut out = Vec::new();
+    for item in seq {
+        if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+            && !out.iter().any(|x| x == s)
+        {
+            out.push(s.to_owned());
+        }
+    }
+    Some(out)
+}
+
+fn command_list_field(map: &Mapping, key: &str) -> Result<Option<Vec<String>>> {
+    let Some(val) = map.get(Value::String(key.into())) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(seq) = val.as_sequence() else {
+        return Err(validation(format!(
+            "{key} must be a command as a list of strings (never store secrets inline)"
+        )));
+    };
+    let mut out = Vec::with_capacity(seq.len());
+    for item in seq {
+        let Some(s) = item.as_str().filter(|s| !s.is_empty()) else {
+            return Err(validation(format!(
+                "{key} must be a command as a list of non-empty strings"
+            )));
+        };
+        out.push(s.to_owned());
+    }
+    if out.is_empty() {
+        return Err(validation(format!("{key} must not be empty")));
+    }
+    Ok(Some(out))
+}
+
+fn parse_recipients(map: &Mapping) -> Result<Vec<String>> {
+    let raw = map
+        .get(Value::String("age_recipients".into()))
+        .or_else(|| map.get(Value::String("age_recipient".into())));
+    let Some(val) = raw else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let items: Vec<String> = match val {
+        Value::String(s) => vec![s.trim().to_owned()],
+        Value::Sequence(seq) => seq
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .collect(),
+        _ => {
+            return Err(validation(
+                "age_recipient must be an age1... public key or list of keys",
+            ));
+        }
+    };
+    for r in &items {
+        if !r.starts_with("age1")
+            || r.len() < 10
+            || !r
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return Err(validation(format!(
+                "invalid age recipient \"{r}\" (expected age1...)"
+            )));
+        }
+    }
+    Ok(items)
+}
+
+fn parse_sync(raw: Option<&Mapping>, inherited: Option<&SyncConfig>) -> Result<SyncConfig> {
+    let mut out = inherited.cloned().unwrap_or_default();
+    let Some(map) = raw else {
+        return Ok(out);
+    };
+    if let Some(r) = string_field(map, "remote") {
+        out.remote = Some(r);
+    }
+    if let Some(val) = map.get(Value::String("username".into()))
+        && !val.is_null()
+    {
+        match val {
+            Value::String(s) if !s.trim().is_empty() => {
+                out.username = SecretSource::Literal(s.trim().to_owned());
+            }
+            Value::Sequence(_) => {
+                if let Some(cmd) = command_list_field(map, "username")? {
+                    out.username = SecretSource::Command(cmd);
+                }
+            }
+            _ => {
+                return Err(validation(
+                    "sync.username must be a non-empty string or command list",
+                ));
+            }
+        }
+    }
+    if let Some(pw) = command_list_field(map, "password")? {
+        out.password = Some(pw);
+    }
+    if let Some(h) = string_field(map, "host") {
+        out.host = Some(normalize_host(&h));
+    }
+    Ok(out)
+}
+
+fn parse_dream(raw: Option<&Mapping>, host: &str) -> Result<DreamConfig> {
+    let mut out = DreamConfig::default();
+    let Some(map) = raw else {
+        return Ok(out);
+    };
+    let explicit_role = match string_field(map, "role") {
+        Some(r) => Some(DreamRole::parse(&r).ok_or_else(|| {
+            validation(format!(
+                "dream.role must be \"standalone\", \"primary\", or \"leaf\" (got \"{r}\")"
+            ))
+        })?),
+        None => None,
+    };
+    if let Some(p) = string_field(map, "primary") {
+        out.primary = Some(normalize_host(&p));
+    }
+    out.role = match explicit_role {
+        Some(r) => r,
+        None => match &out.primary {
+            Some(p) if p == host => DreamRole::Primary,
+            Some(_) => DreamRole::Leaf,
+            None => DreamRole::Standalone,
+        },
+    };
+    if let Some(r) = string_field(map, "remote") {
+        out.remote = r;
+    }
+    if let Some(m) = string_field(map, "model") {
+        out.model = m;
+    }
+    if let Some(val) = map.get(Value::String("thinking".into())) {
+        match val {
+            Value::Null => out.thinking = None,
+            Value::String(s) if s.trim().is_empty() => out.thinking = None,
+            Value::String(s) => out.thinking = Some(s.trim().to_owned()),
+            _ => return Err(validation("dream.thinking must be a string or null")),
+        }
+    }
+    if let Some(w) = string_field(map, "window") {
+        out.window = w;
+    }
+    if let Some(slots) = string_list_field(map, "slots")
+        && !slots.is_empty()
+    {
+        out.slots = slots;
+    }
+    if let Some(excl) = string_list_field(map, "exclude_paths") {
+        out.exclude_paths = excl;
+    }
+    if let Some(roots) = string_list_field(map, "repo_roots") {
+        out.repo_roots = roots;
+    }
+    if let Some(mw) = usize_field(map, "max_writes")
+        && mw >= 1
+    {
+        out.max_writes = mw;
+    }
+    if let Some(mt) = usize_field(map, "max_task_proposals") {
+        out.max_task_proposals = mt;
+    }
+    if let Some(mc) = usize_field(map, "max_card_proposals") {
+        out.max_card_proposals = mc;
+    }
+    if let Some(mi) = usize_field(map, "max_input_chars")
+        && mi >= 2000
+    {
+        out.max_input_chars = mi;
+    }
+    if let Some(mt) = usize_field(map, "min_turns") {
+        out.min_turns = mt;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -335,12 +762,23 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         fs::write(
             tmp.path().join(CONFIG_FILE),
-            "human: human:admin\nareas:\n  personal:\n    size: 2g\n  work:\n    size: 2g\n",
+            r#"human: human:admin
+now_limit: 1800
+areas:
+  personal:
+    size: 2g
+    passphrase: [op, read, "op://Private/wiki/password"]
+  work:
+    size: 2g
+dream:
+  primary: sigil
+  max_writes: 6
+"#,
         )
         .unwrap();
         fs::write(
             tmp.path().join(LOCAL_CONFIG_FILE),
-            "sync:\n  host: Amarna\n",
+            "sync:\n  host: Amarna\n  remote: https://nas.local/dav\n",
         )
         .unwrap();
 
@@ -348,7 +786,14 @@ mod tests {
             AppConfig::from_paths(tmp.path().to_path_buf(), tmp.path().join("cache")).unwrap();
         assert_eq!(cfg.human, "human:admin");
         assert_eq!(cfg.host, "amarna");
+        assert_eq!(cfg.now_limit, 1800);
         assert!(cfg.private_areas.contains("personal"));
         assert!(cfg.private_areas.contains("work"));
+        assert_eq!(cfg.dream.role, DreamRole::Leaf);
+        assert_eq!(cfg.dream.max_writes, 6);
+        assert_eq!(
+            cfg.areas["personal"].sync.remote.as_deref(),
+            Some("https://nas.local/dav")
+        );
     }
 }

@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -25,6 +24,7 @@ use crate::model::{
     Card, CardBody, EventEnvelope, EventKind, Priority, ProposalState, Task, TaskStatus,
 };
 use crate::okf::split_frontmatter;
+use crate::wiki_ops;
 use crate::yaml_store::{
     self, CardFile, TaskFile, YAML_SCHEMA_VERSION, read_card_file, read_task_file, write_card_file,
     write_task_file,
@@ -1411,14 +1411,14 @@ pub fn triage_accept(
     {
         return set_card_proposal(ctx, db, &card, ProposalState::Active);
     }
-    // Otherwise check OKF wiki draft -> Phase 1 delegates to `wiki verify --yes`.
+    // Otherwise check OKF wiki draft -> native verify (human-only).
     if db.show_entry(id)?.is_some() {
-        if cfg.default_only {
+        if cfg.default_only || crate::config::is_agent_env() {
             return Err(TesseraError::Policy(
                 "only the human user may verify wiki entries".into(),
             ));
         }
-        run_wiki_cli(&cfg.wiki_root, &["verify", "--yes", id])?;
+        wiki_ops::verify(cfg, area, id, &cfg.human, ctx.commit_git)?;
         db.rebuild_from_disk(cfg, area, now_ms)?;
         return Ok(format!("Verified wiki entry {id}"));
     }
@@ -1438,12 +1438,23 @@ pub fn triage_dismiss(ctx: &OpContext<'_>, db: &mut IndexDb, id: &str) -> Result
         return set_card_proposal(ctx, db, &card, ProposalState::Dismissed);
     }
     if db.show_entry(id)?.is_some() {
-        if cfg.default_only {
+        if cfg.default_only || crate::config::is_agent_env() {
             return Err(TesseraError::Policy(
                 "only the human user may deprecate wiki entries from triage".into(),
             ));
         }
-        run_wiki_cli(&cfg.wiki_root, &["deprecate", id])?;
+        wiki_ops::deprecate(
+            cfg,
+            wiki_ops::DeprecateRequest {
+                id: id.to_owned(),
+                by: cfg.human.clone(),
+                superseded_by: None,
+                area: Some(area.to_owned()),
+                preview: false,
+                if_match: None,
+            },
+            ctx.commit_git,
+        )?;
         db.rebuild_from_disk(cfg, area, now_ms)?;
         return Ok(format!("Deprecated wiki entry {id}"));
     }
@@ -1729,25 +1740,6 @@ fn patch_stale_after(raw: &str, next_date: Option<&str>) -> Result<String> {
     out.push_str("---\n");
     out.push_str(body);
     Ok(out)
-}
-
-fn run_wiki_cli(wiki_root: &Path, args: &[&str]) -> Result<()> {
-    let out = Command::new("wiki")
-        .args(args)
-        .env("MEMORY_WIKI_HOME", wiki_root)
-        .env("MEMORY_WIKI_HUMAN_CONFIRMED", "1")
-        .output()
-        .map_err(|err| TesseraError::Validation(format!("could not invoke `wiki` CLI: {err}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        return Err(TesseraError::Validation(if stderr.is_empty() {
-            stdout
-        } else {
-            stderr
-        }));
-    }
-    Ok(())
 }
 
 fn push_undo(path: &Path, entry: UndoEntry) -> Result<()> {

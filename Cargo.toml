@@ -23,6 +23,7 @@ tern-sdk = "0.2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "process", "signal", "macros"] }
 ulid = "3"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

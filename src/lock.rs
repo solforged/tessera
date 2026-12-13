@@ -16,6 +16,14 @@ pub struct WriteLockGuard {
     lock_dir: PathBuf,
 }
 
+pub type WriteLock = WriteLockGuard;
+
+impl WriteLockGuard {
+    pub fn acquire(area_root: &Path) -> Result<Self> {
+        acquire_write_lock(area_root, Duration::from_secs(5))
+    }
+}
+
 impl Drop for WriteLockGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.lock_dir);
@@ -134,6 +142,21 @@ pub fn git_commit_paths(repo_dir: &Path, rel_paths: &[&Path], message: &str) -> 
         }));
     }
     Ok(true)
+}
+
+/// Commits the given absolute or repo-relative paths as an unsigned local commit inside `repo_dir`.
+pub fn git_commit_files(repo_dir: &Path, paths: &[PathBuf], message: &str) -> Result<bool> {
+    let rels: Vec<PathBuf> = paths
+        .iter()
+        .map(|p| p.strip_prefix(repo_dir).unwrap_or(p).to_path_buf())
+        .collect();
+    let refs: Vec<&Path> = rels.iter().map(PathBuf::as_path).collect();
+    git_commit_paths(repo_dir, &refs, message)
+}
+
+/// Builds a `git` command configured for unsigned local commits inside `repo_dir`.
+pub fn git_cmd_unsigned(repo_dir: &Path) -> Command {
+    git_base(repo_dir)
 }
 
 fn git_base(repo_dir: &Path) -> Command {
