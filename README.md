@@ -5,7 +5,8 @@ system built over an [Open Knowledge Format (OKF)](https://github.com/open-knowl
 v0.3 Markdown wiki (`~/.local/share/memory-wiki`).
 
 - **Pure OKF prose** (`concepts/`, `entities/`, `projects/`, `investigations/`,
-  `sources/`, `now.md`) stays human- and agent-editable in Git.
+  `sources/`, `now.md`) stays human- and agent-editable in Git, with native OKF
+  v0.3 writes, linting, verification, and `wiki` argv0 CLI compatibility.
 - **Structured collections** (`tasks/*.yaml`, `cards/*.yaml`) carry explicit stable
   ULIDs and link to OKF entries without risking prose rewrites.
 - **Per-host append-only event logs** (`.tessera/events/<host>.jsonl`) record
@@ -13,10 +14,17 @@ v0.3 Markdown wiki (`~/.local/share/memory-wiki`).
   merge conflicts.
 - **Rebuildable local SQLite cache** (`$XDG_CACHE_HOME/tessera/index.db`) powers
   instant FTS5 search, backlinks, agendas, and FSRS scheduling.
+- **Harness hooks, Git sync, private areas, and 3-pillar dreaming** run from the
+  same binary: zero-daemon `agy`/`claude` hooks (`tessera hook`), an `omp/`
+  extension, Forgejo Git sync (`tessera sync`), encrypted private areas on macOS
+  (`sparsebundle`) and Linux (`gocryptfs` + `age` bundles), and overnight
+  multi-host `tessera dream` proposing draft wiki updates, follow-up tasks, and
+  FSRS flashcards into Triage.
 - **Tern-native UI** (`tessera open`, `tessera show <id>`, and the bundled `tern/`
   plugin) provides a persistent tabbed hub (`Agenda | Review | Wiki | Triage`),
-  beside-pane entry viewer, live work-clock bar widget, palette capture, and Carly
-  tools, with automatic plain-text fallback outside Tern.
+  beside-pane entry viewer, live work-clock bar widget, palette capture, window-only
+  gated private commands, and Carly tools, with automatic plain-text fallback
+  outside Tern.
 
 See [docs/design.md](docs/design.md) for the full architecture and delivery plan,
 and [skills/tessera/SKILL.md](skills/tessera/SKILL.md) for agent usage.

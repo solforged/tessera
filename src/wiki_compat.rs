@@ -13,7 +13,14 @@ use serde_json::{Value, json};
 use crate::areas::{
     area_status, create_area, is_mounted, lock_area, restore_area, sync_area, unlock_area,
 };
-use crate::config::{AppConfig, is_agent_env};
+use crate::config::{AppConfig, DreamRole, is_agent_env};
+use crate::dream::{
+    self, DreamRunOptions,
+    schedule::{
+        DEFAULT_LEAF_INTERVAL, dream_schedule_status, install_dream_schedule,
+        uninstall_dream_schedule,
+    },
+};
 use crate::error::{Result, TesseraError, validation};
 use crate::git_sync::{
     DEFAULT_SYNC_INTERVAL, git_sync_status, install_sync_schedule, sync_default,
@@ -1205,8 +1212,146 @@ pub fn run_wiki_compat() -> Result<i32> {
             }
             Ok(0)
         }
-        WikiCompatCmd::Dream { .. } => {
-            Err(validation("dream is being wired in Slice 5; stay tuned"))
+        WikiCompatCmd::Dream {
+            args,
+            now,
+            dry_run,
+            force,
+            days,
+            role,
+            remote,
+            host,
+            model,
+            thinking,
+            pull,
+            interval,
+        } => {
+            if cli.areas.iter().any(|a| a != "default") {
+                return Err(validation(
+                    "dream operates on the default space only (never private areas)",
+                ));
+            }
+            let sub = args.first().map(String::as_str).unwrap_or("run");
+            let role_override = match role.as_deref() {
+                Some(r) => Some(DreamRole::parse(r).ok_or_else(|| {
+                    validation("--role must be \"standalone\", \"primary\", or \"leaf\"")
+                })?),
+                None => None,
+            };
+            match sub {
+                "status" => {
+                    let st = dream::dream_status(&cfg, pull, remote.as_deref(), None);
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "Role:     {} (remote: {}, host: {})",
+                            st.role.as_str(),
+                            st.remote,
+                            st.host
+                        );
+                        println!("Model:    {}", st.model);
+                        println!(
+                            "Schedule: {} ({})",
+                            if st.schedule.loaded {
+                                "loaded"
+                            } else if st.schedule.installed {
+                                "installed"
+                            } else {
+                                "not installed"
+                            },
+                            st.schedule.label
+                        );
+                        println!("Last run: {}", st.last_run_at.as_deref().unwrap_or("never"));
+                        if let Some(d) = st
+                            .primary_run
+                            .as_ref()
+                            .map(|p| p.digest.as_str())
+                            .or(st.last_digest.as_deref())
+                        {
+                            println!("\n{}", d.trim_end());
+                        }
+                    }
+                }
+                "undo" => {
+                    let rec = dream::undo_dream(&cfg, None)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!("Reverted {} ({} commits).", rec.run_id, rec.reverted.len());
+                    }
+                }
+                "schedule" => {
+                    let act = args.get(1).map(String::as_str).unwrap_or("status");
+                    let eff_role = role_override.unwrap_or(cfg.dream.role);
+                    match act {
+                        "status" => {
+                            let st = dream_schedule_status();
+                            if cli.json {
+                                println!("{}", serde_json::to_string_pretty(&st)?);
+                            } else {
+                                println!(
+                                    "{}: installed={}, loaded={}",
+                                    st.label, st.installed, st.loaded
+                                );
+                            }
+                        }
+                        "install" => {
+                            let st = install_dream_schedule(
+                                &cfg,
+                                eff_role,
+                                interval.unwrap_or(DEFAULT_LEAF_INTERVAL),
+                            )?;
+                            if cli.json {
+                                println!("{}", serde_json::to_string_pretty(&st)?);
+                            } else {
+                                println!("Installed {} at {}", st.label, st.path.display());
+                            }
+                        }
+                        "uninstall" => {
+                            let removed = uninstall_dream_schedule()?;
+                            println!(
+                                "{}",
+                                if removed {
+                                    "Uninstalled dream schedule."
+                                } else {
+                                    "Dream schedule was not installed."
+                                }
+                            );
+                        }
+                        other => {
+                            return Err(validation(format!(
+                                "unknown dream schedule action \"{other}\""
+                            )));
+                        }
+                    }
+                }
+                "run" => {
+                    let thinking_opt = thinking.map(|t| if t == "none" { None } else { Some(t) });
+                    let res = dream::run_dream(
+                        &cfg,
+                        DreamRunOptions {
+                            role: role_override,
+                            remote,
+                            host,
+                            bypass_guards: now,
+                            force,
+                            dry_run,
+                            days,
+                            model,
+                            thinking: thinking_opt,
+                            ..Default::default()
+                        },
+                    )?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        print!("{}", res.digest);
+                    }
+                }
+                other => return Err(validation(format!("unknown dream action \"{other}\""))),
+            }
+            Ok(0)
         }
     }
 }

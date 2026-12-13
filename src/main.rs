@@ -7,8 +7,15 @@ use jiff::Timestamp;
 use tessera::areas::{
     area_status, create_area, is_mounted, lock_area, restore_area, sync_area, unlock_area,
 };
-use tessera::config::{self, AppConfig, is_agent_env};
+use tessera::config::{self, AppConfig, DreamRole, is_agent_env};
 use tessera::daemon::{self, DaemonClient, DaemonRequest};
+use tessera::dream::{
+    self, DreamRunOptions,
+    schedule::{
+        DEFAULT_LEAF_INTERVAL, dream_schedule_status, install_dream_schedule,
+        uninstall_dream_schedule,
+    },
+};
 use tessera::error::{Result, TesseraError, validation};
 use tessera::fsrs::{self, Grade};
 use tessera::git_sync::{
@@ -237,6 +244,11 @@ enum Commands {
     Area {
         #[command(subcommand)]
         cmd: Option<AreaCmd>,
+    },
+    /// Run, inspect, undo, or schedule 3-pillar overnight dreaming
+    Dream {
+        #[command(subcommand)]
+        cmd: Option<DreamCmd>,
     },
     /// Print the active wiki root directory
     Root,
@@ -649,6 +661,53 @@ enum SyncCmd {
         action: Option<String>,
         #[arg(long, default_value = "origin")]
         remote: String,
+        #[arg(long)]
+        interval: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DreamCmd {
+    Run {
+        #[arg(long)]
+        now: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        days: Option<f64>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        thinking: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Status {
+        #[arg(long)]
+        pull: bool,
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Undo {
+        #[arg(long)]
+        json: bool,
+    },
+    Schedule {
+        action: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
         #[arg(long)]
         interval: Option<u64>,
         #[arg(long)]
@@ -1071,6 +1130,7 @@ async fn run() -> Result<()> {
         }
         Commands::Sync { cmd } => handle_sync(&ctx, cmd).await?,
         Commands::Area { cmd } => handle_area(&ctx, cmd)?,
+        Commands::Dream { cmd } => handle_dream(&ctx, cmd).await?,
         Commands::Root => {
             println!("{}", ctx.cfg.wiki_root.display());
         }
@@ -2231,6 +2291,169 @@ fn handle_area(ctx: &ExecCtx, cmd: Option<AreaCmd>) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&rec)?);
             } else {
                 println!("Restored {} from {} ({})", rec.area, rec.source, rec.branch);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_dream(ctx: &ExecCtx, cmd: Option<DreamCmd>) -> Result<()> {
+    if ctx.area != "default" {
+        return Err(validation(
+            "dream operates on the default space only (never private areas)",
+        ));
+    }
+    match cmd.unwrap_or(DreamCmd::Run {
+        now: false,
+        dry_run: false,
+        force: false,
+        days: None,
+        role: None,
+        remote: None,
+        host: None,
+        model: None,
+        thinking: None,
+        json: false,
+    }) {
+        DreamCmd::Run {
+            now,
+            dry_run,
+            force,
+            days,
+            role,
+            remote,
+            host,
+            model,
+            thinking,
+            json,
+        } => {
+            let role_override = match role.as_deref() {
+                Some(r) => Some(DreamRole::parse(r).ok_or_else(|| {
+                    validation("--role must be \"standalone\", \"primary\", or \"leaf\"")
+                })?),
+                None => None,
+            };
+            let thinking_opt = thinking.map(|t| if t == "none" { None } else { Some(t) });
+            let res = dream::run_dream(
+                &ctx.cfg,
+                DreamRunOptions {
+                    role: role_override,
+                    remote,
+                    host,
+                    bypass_guards: now,
+                    force,
+                    dry_run,
+                    days,
+                    model,
+                    thinking: thinking_opt,
+                    ..Default::default()
+                },
+            )?;
+            if !dry_run && !res.applied.is_empty() {
+                let _ = ctx.call(DaemonRequest::Reindex).await;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                print!("{}", res.digest);
+            }
+        }
+        DreamCmd::Status { pull, remote, json } => {
+            let st = dream::dream_status(&ctx.cfg, pull, remote.as_deref(), None);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            } else {
+                println!(
+                    "Role:     {} (remote: {}, host: {})",
+                    st.role.as_str(),
+                    st.remote,
+                    st.host
+                );
+                println!("Model:    {}", st.model);
+                println!(
+                    "Schedule: {} ({}, {})",
+                    if st.schedule.loaded {
+                        "loaded"
+                    } else if st.schedule.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    },
+                    st.schedule.backend,
+                    st.schedule.label
+                );
+                println!("Last run: {}", st.last_run_at.as_deref().unwrap_or("never"));
+                if let Some(d) = st
+                    .primary_run
+                    .as_ref()
+                    .map(|p| p.digest.as_str())
+                    .or(st.last_digest.as_deref())
+                {
+                    println!("\n{}", d.trim_end());
+                }
+            }
+        }
+        DreamCmd::Undo { json } => {
+            let rec = dream::undo_dream(&ctx.cfg, None)?;
+            let _ = ctx.call(DaemonRequest::Reindex).await;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!("Reverted {} ({} commits).", rec.run_id, rec.reverted.len());
+            }
+        }
+        DreamCmd::Schedule {
+            action,
+            role,
+            interval,
+            json,
+        } => {
+            let eff_role = match role.as_deref() {
+                Some(r) => DreamRole::parse(r).ok_or_else(|| {
+                    validation("--role must be \"standalone\", \"primary\", or \"leaf\"")
+                })?,
+                None => ctx.cfg.dream.role,
+            };
+            match action.as_deref().unwrap_or("status") {
+                "status" => {
+                    let st = dream_schedule_status();
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "{}: installed={}, loaded={}",
+                            st.label, st.installed, st.loaded
+                        );
+                    }
+                }
+                "install" => {
+                    let st = install_dream_schedule(
+                        &ctx.cfg,
+                        eff_role,
+                        interval.unwrap_or(DEFAULT_LEAF_INTERVAL),
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!("Installed {} at {}", st.label, st.path.display());
+                    }
+                }
+                "uninstall" => {
+                    let removed = uninstall_dream_schedule()?;
+                    println!(
+                        "{}",
+                        if removed {
+                            "Uninstalled dream schedule."
+                        } else {
+                            "Dream schedule was not installed."
+                        }
+                    );
+                }
+                other => {
+                    return Err(validation(format!(
+                        "unknown dream schedule action \"{other}\""
+                    )));
+                }
             }
         }
     }

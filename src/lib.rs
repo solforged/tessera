@@ -4,6 +4,7 @@ pub mod cloze;
 pub mod config;
 pub mod daemon;
 pub mod date_parse;
+pub mod dream;
 pub mod error;
 pub mod events;
 pub mod fsrs;

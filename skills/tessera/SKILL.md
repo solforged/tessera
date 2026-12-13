@@ -1,19 +1,19 @@
 ---
 name: tessera
-description: Manage the user's tasks, work clock, FSRS-6 spaced-repetition cards, reading sources, and unified agenda/triage over their OKF memory-wiki. Use when asked to capture tasks, create flashcards, log a source, check today's agenda, clock work, or review triage items.
+description: Manage the user's OKF memory-wiki prose, tasks, work clock, FSRS-6 spaced-repetition cards, reading sources, Git sync, private areas, and 3-pillar overnight dream synthesis. Use when asked to look up or record wiki knowledge, capture tasks, create flashcards, log a source, check today's agenda, clock work, or review triage items.
 ---
 
 # Tessera
 
-Tessera manages tasks (`tasks/*.yaml`), FSRS-6 study cards (`cards/*.yaml`), reading/citation `Source` entries (`sources/*.md`), clocked work sessions (`.tessera/events/<host>.jsonl`), and unified reads over the user's OKF v0.3 wiki (`~/.local/share/memory-wiki`).
+Tessera is a single binary managing the user's OKF v0.3 wiki (`~/.local/share/memory-wiki`): Markdown prose (`concepts/`, `entities/`, `projects/`, `investigations/`, `sources/`, `now.md`), tasks (`tasks/*.yaml`), FSRS-6 study cards (`cards/*.yaml`), clocked work sessions (`.tessera/events/<host>.jsonl`), harness hooks, Git sync, encrypted private areas, and 3-pillar overnight dreaming.
 
-Every subcommand accepts `--json` for structured output.
+Every subcommand accepts `--json` for structured output. Symlinking `wiki -> tessera` also exposes drop-in `wiki` CLI compatibility.
 
 ## Trust gate
 
 - **Explicit user request:** when the user asks you to add a task, card, or source, omit `--proposed` so it goes live immediately. Pass `--by <harness>/<model>` when you know it. Every write is attributed and reversible with `tessera undo`.
 - **Ambient or speculative suggestion:** when proposing a follow-up task or card the user did not explicitly ask for (or during background synthesis), pass `--proposed`. Proposed items stay out of Today's Agenda and FSRS Due queues until the user accepts them in Triage.
-- **Wiki drafts and verification:** only the user verifies OKF wiki drafts. Never run `tessera triage accept` on a wiki draft or run `wiki verify` from an agent session.
+- **Wiki drafts and verification:** all OKF prose writes (`tessera wiki capture` / `deprecate`) land as `status: draft` (demoting any edited `stable` entry back to `draft`). Only the user verifies OKF wiki drafts — never run `tessera triage accept` on a wiki draft or run `tessera wiki verify` / `wiki verify` from an agent session.
 
 ## Read
 
@@ -27,11 +27,21 @@ tessera triage ls --json              # wiki drafts, due revisits, proposed task
 tessera wiki lookup <name> --json     # exact title/alias match
 tessera wiki search <words> --json    # FTS5 search (--type Source|Project|Concept|Entity|Investigation)
 tessera wiki show <id> --json         # entry + backlinks + open tasks + linked card count
+tessera wiki now                      # read active working-memory summary (now.md)
+tessera wiki recent [--limit 15]      # recent log.md updates
+tessera wiki recall <prompt>          # lexical title/alias recall
+tessera wiki lint [--strict] --json   # OKF v0.3 conformance, links, and staleness check
 ```
 
 ## Write
 
 ```sh
+# OKF prose entries (always written as status: draft; secrets rejected)
+tessera wiki capture --type Concept --title "…" --description "…" --body "…" --by <agent>
+tessera wiki capture --id projects/<slug> --body-file - --by <agent>
+tessera wiki deprecate <id> [--superseded-by <other>] --by <agent>
+tessera wiki now --set --body "…"
+
 # Tasks (supports trailing `@date` or `@by date` natural date shorthand)
 tessera task add "Draft Q3 review @fri" --project projects/tessera --priority high --by <agent>
 tessera task add "Pay rent" --due 2026-12-31 --warning-days 5 --repeat +1m --by <agent>
@@ -63,10 +73,14 @@ tessera triage revisit <entry_id> "+30d"   # or ISO date, or `clear`
 tessera undo
 ```
 
-## Phase 1 coexistence with `memory-wiki`
+## Sync, Dream & Hooks
 
-Use `wiki capture` / `wiki now` (see the `memory-wiki` skill) for writing or updating `Concept`, `Entity`, `Project`, and `Investigation` prose entries. Use `tessera` for tasks, work clocks, FSRS cards, `Source` entries, and unified reads. Both tools share `~/.local/share/memory-wiki` and coordinate via `.wiki-write.lock`.
+```sh
+tessera sync [run|status|schedule install|uninstall]     # default-space Git sync
+tessera dream [run --now|--dry-run|status|undo|schedule] # 3-pillar overnight synthesis
+tessera hook agy | claude                                # fast-path harness hook entrypoint
+```
 
 ## Private areas
 
-Never pass `--area` for a private area (`personal`, `work`) or copy private content into the default space from a hosted-model session.
+Never pass `--area` for a private area (`personal`, `work`), never unlock private areas, and never copy private content into the default space from a hosted-model session. Private lookups are gated to the user's Tern window commands or local-only models.
