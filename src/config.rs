@@ -101,6 +101,61 @@ impl AppConfig {
             self.cache_dir.join(format!("index-{area}.db"))
         }
     }
+
+    pub fn undo_log_path(&self, area: &str) -> PathBuf {
+        if area == "default" {
+            self.cache_dir.join("undo.jsonl")
+        } else {
+            self.cache_dir.join(format!("undo-{area}.jsonl"))
+        }
+    }
+
+    pub fn infer_actor(&self, explicit: Option<&str>) -> String {
+        if let Some(actor) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return actor.to_owned();
+        }
+        if env::var_os("ANTIGRAVITY_AGENT").is_some() {
+            return "antigravity/cli".into();
+        }
+        if env::var_os("CLAUDECODE").is_some() {
+            return "claude/cli".into();
+        }
+        if env::var_os("OMP_PROFILE").is_some() {
+            return "omp/cli".into();
+        }
+        if env::var_os("PI_CODING_AGENT_DIR").is_some() {
+            return "pi/cli".into();
+        }
+        self.human.clone()
+    }
+}
+
+pub fn default_socket_path() -> Result<PathBuf> {
+    if let Ok(raw) = env::var("TESSERA_SOCKET") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(runtime) = env::var("XDG_RUNTIME_DIR") {
+        let trimmed = runtime.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed).join("tessera.sock"));
+        }
+    }
+    if let Ok(state) = env::var("XDG_STATE_HOME") {
+        let trimmed = state.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed).join("tessera").join("tessera.sock"));
+        }
+    }
+    let base =
+        BaseDirs::new().ok_or_else(|| validation("could not determine user state directory"))?;
+    Ok(base
+        .state_dir()
+        .unwrap_or_else(|| base.data_local_dir())
+        .join("tessera")
+        .join("tessera.sock"))
 }
 
 pub fn default_wiki_root() -> Result<PathBuf> {

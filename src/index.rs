@@ -275,6 +275,69 @@ pub struct CardUnitRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardUnitDetail {
+    pub card_id: String,
+    pub unit_key: String,
+    pub deck: String,
+    pub file: String,
+    pub front: String,
+    pub back: String,
+    pub content_hash: String,
+    pub hint: Option<String>,
+    pub notes: Option<String>,
+    pub source: Option<String>,
+    pub locator: Option<String>,
+    pub tags: Vec<String>,
+    pub proposal: ProposalState,
+    pub suspended: bool,
+    pub schedule: crate::fsrs::SchedulingState,
+    pub last_shown_hash: Option<String>,
+    pub wording_changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TriageItem {
+    WikiDraft {
+        id: String,
+        entry_type: String,
+        title: String,
+        description: String,
+        generated_by: Option<String>,
+        generated_at: Option<String>,
+    },
+    WikiStale {
+        id: String,
+        entry_type: String,
+        title: String,
+        description: String,
+        stale_after: Option<String>,
+        staleness: Staleness,
+    },
+    ProposedTask {
+        task: Box<Task>,
+    },
+    ProposedCard {
+        card_id: String,
+        deck: String,
+        front: String,
+        back: String,
+        source: Option<String>,
+        created_by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TaskFilter {
+    pub query: Option<String>,
+    pub project: Option<String>,
+    pub status: Option<TaskStatus>,
+    pub tag: Option<String>,
+    pub proposed_only: bool,
+    pub include_done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryDetail {
     pub entry: WikiEntry,
     pub backlinks: Vec<EntrySummary>,
@@ -1210,6 +1273,225 @@ impl IndexDb {
             open_tasks,
             linked_cards,
         }))
+    }
+
+    pub fn list_tasks(&self, filter: &TaskFilter) -> Result<Vec<Task>> {
+        let where_clause = if filter.proposed_only {
+            "proposal = 'draft'"
+        } else if filter.include_done {
+            "proposal = 'active'"
+        } else {
+            "proposal = 'active' AND status IN ('todo', 'doing', 'waiting')"
+        };
+        let mut rows = self.load_tasks_where(where_clause)?;
+        if let Some(proj) = filter
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let norm = proj.trim_start_matches('/').trim_end_matches(".md");
+            rows.retain(|t| {
+                t.project.as_deref().is_some_and(|p| {
+                    p.eq_ignore_ascii_case(norm)
+                        || p.rsplit('/')
+                            .next()
+                            .is_some_and(|slug| slug.eq_ignore_ascii_case(norm))
+                })
+            });
+        }
+        if let Some(status) = filter.status {
+            rows.retain(|t| t.status == status);
+        }
+        if let Some(tag) = filter
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            rows.retain(|t| t.tags.iter().any(|x| x.eq_ignore_ascii_case(tag)));
+        }
+        if let Some(q) = filter
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let needle = q.to_ascii_lowercase();
+            rows.retain(|t| {
+                t.title.to_ascii_lowercase().contains(&needle)
+                    || t.notes
+                        .as_deref()
+                        .is_some_and(|n| n.to_ascii_lowercase().contains(&needle))
+                    || t.project
+                        .as_deref()
+                        .is_some_and(|p| p.to_ascii_lowercase().contains(&needle))
+            });
+        }
+        sort_agenda_rows(&mut rows);
+        Ok(rows)
+    }
+
+    pub fn list_entries(&self, entry_type: Option<&str>) -> Result<Vec<EntrySummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, entry_type, title, description, status, tier, staleness
+             FROM entries
+             WHERE (?1 IS NULL OR LOWER(entry_type) = LOWER(?1))
+             ORDER BY entry_type, title",
+        )?;
+        let rows = stmt.query_map(params![entry_type], |r| {
+            Ok(EntrySummary {
+                id: r.get(0)?,
+                entry_type: r.get(1)?,
+                title: r.get(2)?,
+                description: r.get(3)?,
+                status: r.get(4)?,
+                tier: parse_tier(&r.get::<_, String>(5)?),
+                staleness: parse_staleness(&r.get::<_, String>(6)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(TesseraError::Sql)
+    }
+
+    pub fn card_unit_detail(
+        &self,
+        card_id: &str,
+        unit_key: &str,
+    ) -> Result<Option<CardUnitDetail>> {
+        self.conn
+            .query_row(
+                "SELECT u.card_id, u.unit_key, u.deck, u.file, u.front, u.back, u.content_hash,
+                        c.hint, c.notes, c.source, c.locator, c.tags_json, u.proposal, u.suspended,
+                        u.stability, u.difficulty, u.interval_days, u.repetitions, u.lapses,
+                        u.due_at, u.last_reviewed_at, u.last_shown_hash, u.wording_changed
+                 FROM card_units u JOIN cards c ON c.id = u.card_id
+                 WHERE u.card_id = ?1 AND u.unit_key = ?2",
+                params![card_id, unit_key],
+                |r| {
+                    let tags_json: String = r.get(11)?;
+                    let prop_s: String = r.get(12)?;
+                    Ok(CardUnitDetail {
+                        card_id: r.get(0)?,
+                        unit_key: r.get(1)?,
+                        deck: r.get(2)?,
+                        file: r.get(3)?,
+                        front: r.get(4)?,
+                        back: r.get(5)?,
+                        content_hash: r.get(6)?,
+                        hint: r.get(7)?,
+                        notes: r.get(8)?,
+                        source: r.get(9)?,
+                        locator: r.get(10)?,
+                        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                        proposal: parse_proposal(&prop_s),
+                        suspended: r.get::<_, i32>(13)? != 0,
+                        schedule: crate::fsrs::SchedulingState {
+                            stability: r.get(14)?,
+                            difficulty: r.get(15)?,
+                            interval_days: r.get::<_, i64>(16)? as u32,
+                            repetitions: r.get::<_, i64>(17)? as u32,
+                            lapses: r.get::<_, i64>(18)? as u32,
+                            due_at: r.get(19)?,
+                            last_reviewed_at: r.get(20)?,
+                        },
+                        last_shown_hash: r.get(21)?,
+                        wording_changed: r.get::<_, i32>(22)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(TesseraError::Sql)
+    }
+
+    pub fn latest_effective_review_event_id(&self) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT event_id FROM review_events WHERE undone = 0 ORDER BY at_ms DESC, event_id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(TesseraError::Sql)
+    }
+
+    /// Unified Triage queue: proposed tasks, proposed cards, wiki drafts, and stale/revisit entries.
+    pub fn triage_items(&self) -> Result<Vec<TriageItem>> {
+        let mut items = Vec::new();
+
+        for task in self.load_tasks_where("proposal = 'draft'")? {
+            items.push(TriageItem::ProposedTask {
+                task: Box::new(task),
+            });
+        }
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT c.id, c.deck, COALESCE(u.front, ''), COALESCE(u.back, ''), c.source, c.created_by
+                 FROM cards c
+                 LEFT JOIN card_units u ON u.card_id = c.id
+                 WHERE c.proposal = 'draft'
+                 GROUP BY c.id
+                 ORDER BY c.id DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(TriageItem::ProposedCard {
+                    card_id: r.get(0)?,
+                    deck: r.get(1)?,
+                    front: r.get(2)?,
+                    back: r.get(3)?,
+                    source: r.get(4)?,
+                    created_by: r.get(5)?,
+                })
+            })?;
+            for row in rows {
+                items.push(row?);
+            }
+        }
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, entry_type, title, description, generated_by, generated_at
+                 FROM entries WHERE status = 'draft' ORDER BY COALESCE(generated_at, '') DESC, id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(TriageItem::WikiDraft {
+                    id: r.get(0)?,
+                    entry_type: r.get(1)?,
+                    title: r.get(2)?,
+                    description: r.get(3)?,
+                    generated_by: r.get(4)?,
+                    generated_at: r.get(5)?,
+                })
+            })?;
+            for row in rows {
+                items.push(row?);
+            }
+        }
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, entry_type, title, description, stale_after, staleness
+                 FROM entries
+                 WHERE staleness IN ('stale', 'malformed') AND status != 'deprecated' AND status != 'draft'
+                 ORDER BY COALESCE(stale_after, ''), id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(TriageItem::WikiStale {
+                    id: r.get(0)?,
+                    entry_type: r.get(1)?,
+                    title: r.get(2)?,
+                    description: r.get(3)?,
+                    stale_after: r.get(4)?,
+                    staleness: parse_staleness(&r.get::<_, String>(5)?),
+                })
+            })?;
+            for row in rows {
+                items.push(row?);
+            }
+        }
+
+        Ok(items)
     }
 
     pub fn task_by_id(&self, id: &str) -> Result<Option<Task>> {

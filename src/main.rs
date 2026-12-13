@@ -1,13 +1,22 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 
-use tessera::calendar;
-use tessera::config::AppConfig;
-use tessera::error::Result;
-use tessera::index::IndexDb;
+use tessera::config::{self, AppConfig};
+use tessera::daemon::{self, DaemonClient, DaemonRequest};
+use tessera::error::{Result, validation};
+use tessera::fsrs::{self, Grade};
+use tessera::index::{
+    AgendaView, CardUnitDetail, CardUnitRow, EntryDetail, EntrySummary, RebuildStats, ReviewStats,
+    SummaryCounts, TaskFilter, TriageItem,
+};
+use tessera::model::{Card, CardBody, Priority, Task, TaskStatus};
+use tessera::ops::{
+    CardAddRequest, ReviewGradeReceipt, SourceAddRequest, TaskAddRequest, TaskDoneReceipt,
+    TaskSetRequest, UndoReceipt,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -24,16 +33,96 @@ struct Cli {
     #[arg(long, global = true)]
     cache_dir: Option<PathBuf>,
 
-    /// Target area (default space unless unlocked private area is explicitly named)
+    /// Target area (default space unless an unlocked private area is explicitly named)
     #[arg(long, global = true, default_value = "default")]
     area: String,
+
+    /// Override daemon Unix socket path
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
+
+    /// Bypass the daemon and execute directly against SQLite and files
+    #[arg(long, global = true)]
+    direct: bool,
+
+    /// Skip automatic Git commits on write (useful for dry testing)
+    #[arg(long, global = true)]
+    no_git: bool,
 
     #[command(subcommand)]
     command: Commands,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum StatusArg {
+    Todo,
+    Doing,
+    Waiting,
+    Done,
+    Canceled,
+}
+
+impl From<StatusArg> for TaskStatus {
+    fn from(value: StatusArg) -> Self {
+        match value {
+            StatusArg::Todo => Self::Todo,
+            StatusArg::Doing => Self::Doing,
+            StatusArg::Waiting => Self::Waiting,
+            StatusArg::Done => Self::Done,
+            StatusArg::Canceled => Self::Canceled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PriorityArg {
+    High,
+    Medium,
+    Low,
+}
+
+impl From<PriorityArg> for Priority {
+    fn from(value: PriorityArg) -> Self {
+        match value {
+            PriorityArg::High => Self::High,
+            PriorityArg::Medium => Self::Medium,
+            PriorityArg::Low => Self::Low,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum GradeArg {
+    Again,
+    Hard,
+    Good,
+    Easy,
+}
+
+impl From<GradeArg> for Grade {
+    fn from(value: GradeArg) -> Self {
+        match value {
+            GradeArg::Again => Self::Again,
+            GradeArg::Hard => Self::Hard,
+            GradeArg::Good => Self::Good,
+            GradeArg::Easy => Self::Easy,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Run or stop the local Unix-socket daemon
+    Daemon {
+        /// Stop a running daemon gracefully
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Stream live daemon state snapshots and change events as NDJSON
+    Events {
+        #[arg(long, default_value_t = true)]
+        jsonl: bool,
+    },
     /// Rebuild the local SQLite cache from disk
     Reindex {
         #[arg(long)]
@@ -51,36 +140,183 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect OKF wiki entries and joined tasks/cards/backlinks
-    Wiki {
+    /// Create, update, complete, list, and clock tasks
+    Task {
         #[command(subcommand)]
-        cmd: WikiCmd,
+        cmd: TaskCmd,
     },
-    /// Inspect FSRS card units and review stats
+    /// Create, list, suspend, and inspect FSRS cards
     Card {
         #[command(subcommand)]
         cmd: CardCmd,
     },
+    /// Grade, preview, undo, or reset FSRS card reviews
+    Review {
+        #[command(subcommand)]
+        cmd: ReviewCmd,
+    },
+    /// Look up, search, list, and show OKF wiki entries
+    Wiki {
+        #[command(subcommand)]
+        cmd: WikiCmd,
+    },
+    /// Manage reading and citation sources (OKF type: Source)
+    Source {
+        #[command(subcommand)]
+        cmd: SourceCmd,
+    },
+    /// Triage wiki drafts, due revisits, and proposed tasks/cards
+    Triage {
+        #[command(subcommand)]
+        cmd: TriageCmd,
+    },
+    /// Undo the most recent local Tessera mutation
+    Undo {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
-enum WikiCmd {
-    Lookup {
-        name: String,
+enum TaskCmd {
+    Ls {
+        query: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        status: Option<StatusArg>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        proposed: bool,
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
-    Search {
-        words: Vec<String>,
-        #[arg(long = "type")]
-        entry_type: Option<String>,
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
+    Add {
+        /// Task title (supports trailing `@date` or `@by date` shorthand)
+        title: String,
+        #[arg(long)]
+        scheduled: Option<String>,
+        #[arg(long = "due")]
+        deadline: Option<String>,
+        #[arg(long)]
+        warning_days: Option<u32>,
+        /// Repeat spec (+1w fixed, ++1w catch-up, .+3d after completion)
+        #[arg(long)]
+        repeat: Option<String>,
+        #[arg(long)]
+        priority: Option<PriorityArg>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long = "ref")]
+        refs: Vec<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        /// Mark as a draft proposal held in Triage until accepted
+        #[arg(long)]
+        proposed: bool,
+        #[arg(long)]
+        by: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    Show {
+    Set {
         id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        status: Option<StatusArg>,
+        #[arg(long)]
+        scheduled: Option<String>,
+        #[arg(long = "due")]
+        deadline: Option<String>,
+        #[arg(long)]
+        warning_days: Option<u32>,
+        #[arg(long)]
+        clear_warning: bool,
+        #[arg(long)]
+        repeat: Option<String>,
+        #[arg(long)]
+        priority: Option<PriorityArg>,
+        #[arg(long)]
+        clear_priority: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        clear_project: bool,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        stop_clock: bool,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Done {
+        id: String,
+        #[arg(long)]
+        on: Option<String>,
+        #[arg(long)]
+        stop_clock: bool,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Reopen {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Rm {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    MoveOverdue {
+        /// Target date (e.g. today, tomorrow, 2026-12-14)
+        target_date: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Clock {
+        #[command(subcommand)]
+        cmd: ClockCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ClockCmd {
+    Start {
+        task_id: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Stop {
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Note {
+        note: String,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Status {
         #[arg(long)]
         json: bool,
     },
@@ -106,10 +342,211 @@ enum CardCmd {
         #[arg(long)]
         json: bool,
     },
+    Add(Box<CardAddArgs>),
+    Suspend {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Resume {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Rm {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
-fn main() -> ExitCode {
-    match run() {
+#[derive(Debug, clap::Args)]
+struct CardAddArgs {
+    #[arg(long)]
+    front: Option<String>,
+    #[arg(long)]
+    back: Option<String>,
+    #[arg(long)]
+    bidirectional: bool,
+    #[arg(long)]
+    cloze: Option<String>,
+    #[arg(long)]
+    deck: Option<String>,
+    #[arg(long)]
+    hint: Option<String>,
+    #[arg(long)]
+    notes: Option<String>,
+    #[arg(long)]
+    source: Option<String>,
+    #[arg(long)]
+    locator: Option<String>,
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    #[arg(long)]
+    proposed: bool,
+    #[arg(long)]
+    by: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum ReviewCmd {
+    /// Fetch the next due (or new) card unit with its 4-grade FSRS interval previews
+    Next {
+        #[arg(long)]
+        deck: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Grade {
+        card_id: String,
+        unit_key: String,
+        grade: GradeArg,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Undo {
+        event_id: Option<String>,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Reset {
+        card_id: String,
+        unit_key: String,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Flush {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WikiCmd {
+    Lookup {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Search {
+        words: Vec<String>,
+        #[arg(long = "type")]
+        entry_type: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    List {
+        #[arg(long = "type")]
+        entry_type: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SourceCmd {
+    Add {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long = "author")]
+        authors: Vec<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        year: Option<String>,
+        #[arg(long)]
+        citation_key: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        stale_after: Option<String>,
+        #[arg(long)]
+        proposed: bool,
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TriageCmd {
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    Accept {
+        id: String,
+        #[arg(long)]
+        scheduled: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Dismiss {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Revisit {
+        id: String,
+        /// Natural or ISO date (e.g. +30d, 2027-01-15) or `clear`
+        date: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+struct ExecCtx {
+    cfg: AppConfig,
+    area: String,
+    root_override: Option<PathBuf>,
+    cache_override: Option<PathBuf>,
+    socket_path: PathBuf,
+    direct: bool,
+    commit_git: bool,
+}
+
+impl ExecCtx {
+    async fn call(&self, req: DaemonRequest) -> Result<serde_json::Value> {
+        if !self.direct && self.area == "default" {
+            let client = DaemonClient::new(self.socket_path.clone());
+            return client
+                .request_or_start(
+                    &req,
+                    self.root_override.as_deref(),
+                    self.cache_override.as_deref(),
+                    &self.area,
+                )
+                .await;
+        }
+        daemon::execute_direct(&self.cfg, &self.area, req, self.commit_git)
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
@@ -118,20 +555,49 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<()> {
+async fn run() -> Result<()> {
     let cli = Cli::parse();
     let cfg = AppConfig::load(cli.root.as_deref(), cli.cache_dir.as_deref())?;
-    let now_ms = Timestamp::now().as_millisecond();
-    let today = calendar::local_today();
-    let db_path = cfg.index_db_path(&cli.area);
-    let mut db = IndexDb::open(&db_path)?;
+    let socket_path = match cli.socket {
+        Some(p) => p,
+        None => config::default_socket_path()?,
+    };
+    let ctx = ExecCtx {
+        cfg,
+        area: cli.area,
+        root_override: cli.root,
+        cache_override: cli.cache_dir,
+        socket_path,
+        direct: cli.direct,
+        commit_git: !cli.no_git,
+    };
 
     match cli.command {
-        Commands::Reindex { json } => {
-            let stats = db.rebuild_from_disk(&cfg, &cli.area, now_ms)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&stats)?);
+        Commands::Daemon { stop } => {
+            if stop {
+                let client = DaemonClient::new(ctx.socket_path.clone());
+                let _ = client.send_once(&DaemonRequest::Shutdown).await;
+                println!("Daemon stopped.");
             } else {
+                daemon::run_daemon(ctx.cfg, ctx.area, ctx.socket_path, ctx.commit_git).await?;
+            }
+        }
+        Commands::Events { .. } => {
+            let client = DaemonClient::new(ctx.socket_path.clone());
+            client
+                .stream_events_to_stdout(
+                    ctx.root_override.as_deref(),
+                    ctx.cache_override.as_deref(),
+                    &ctx.area,
+                )
+                .await?;
+        }
+        Commands::Reindex { json } => {
+            let val = ctx.call(DaemonRequest::Reindex).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let stats: RebuildStats = serde_json::from_value(val)?;
                 println!(
                     "Indexed {} entries ({} sources), {} tasks, {} cards ({} units), {} events.",
                     stats.entries,
@@ -147,11 +613,11 @@ fn run() -> Result<()> {
             }
         }
         Commands::Status { json } => {
-            db.rebuild_from_disk(&cfg, &cli.area, now_ms)?;
-            let counts = db.summary_counts(&today, now_ms)?;
+            let val = ctx.call(DaemonRequest::Status).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&counts)?);
+                println!("{}", serde_json::to_string_pretty(&val)?);
             } else {
+                let counts: SummaryCounts = serde_json::from_value(val)?;
                 println!(
                     "Wiki: {} entries ({} sources, {} drafts, {} stale)",
                     counts.entries, counts.sources, counts.wiki_drafts, counts.stale_entries
@@ -180,17 +646,11 @@ fn run() -> Result<()> {
             }
         }
         Commands::Agenda { date, json } => {
-            db.rebuild_from_disk(&cfg, &cli.area, now_ms)?;
-            let target = match date {
-                Some(raw) => tessera::date_parse::parse_task_date(&raw, &today)?
-                    .date
-                    .unwrap_or(today),
-                None => today,
-            };
-            let agenda = db.agenda(&target)?;
+            let val = ctx.call(DaemonRequest::Agenda { date }).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&agenda)?);
+                println!("{}", serde_json::to_string_pretty(&val)?);
             } else {
+                let agenda: AgendaView = serde_json::from_value(val)?;
                 println!("Agenda · {}", agenda.date);
                 print_task_group("Overdue", &agenda.overdue);
                 print_task_group("Today", &agenda.today);
@@ -199,179 +659,875 @@ fn run() -> Result<()> {
                 print_task_group("Done", &agenda.done_today);
             }
         }
-        Commands::Wiki { cmd } => {
-            db.rebuild_from_disk(&cfg, &cli.area, now_ms)?;
-            match cmd {
-                WikiCmd::Lookup { name, json } => {
-                    let hits = db.lookup_entry(&name)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&hits)?);
-                    } else if hits.is_empty() {
-                        println!("No entry named \"{name}\".");
-                    } else {
-                        for h in hits {
-                            println!(
-                                "{} ({}, {}, {}) {}",
-                                h.title,
-                                h.entry_type,
-                                h.tier.as_str(),
-                                h.status,
-                                h.id
-                            );
-                            if !h.description.is_empty() {
-                                println!("  {}", h.description);
-                            }
-                        }
-                    }
+        Commands::Task { cmd } => handle_task(&ctx, cmd).await?,
+        Commands::Card { cmd } => handle_card(&ctx, cmd).await?,
+        Commands::Review { cmd } => handle_review(&ctx, cmd).await?,
+        Commands::Wiki { cmd } => handle_wiki(&ctx, cmd).await?,
+        Commands::Source { cmd } => match cmd {
+            SourceCmd::Add {
+                title,
+                description,
+                kind,
+                authors,
+                year,
+                citation_key,
+                file,
+                url,
+                tags,
+                stale_after,
+                proposed,
+                by,
+                json,
+            } => {
+                let val = ctx
+                    .call(DaemonRequest::SourceAdd {
+                        req: SourceAddRequest {
+                            title,
+                            description,
+                            kind,
+                            authors,
+                            year,
+                            citation_key,
+                            file,
+                            url,
+                            tags,
+                            stale_after,
+                            proposed,
+                            actor: by,
+                        },
+                    })
+                    .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&val)?);
+                } else {
+                    println!("Created source {}", val["id"].as_str().unwrap_or(""));
                 }
-                WikiCmd::Search {
-                    words,
-                    entry_type,
-                    limit,
-                    json,
-                } => {
-                    let q = words.join(" ");
-                    let hits = db.search_entries(&q, entry_type.as_deref(), limit)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&hits)?);
-                    } else if hits.is_empty() {
-                        println!("No matches.");
-                    } else {
-                        for h in hits {
-                            println!("{} ({}, {}) {}", h.title, h.entry_type, h.status, h.id);
-                            if !h.description.is_empty() {
-                                println!("  {}", h.description);
-                            }
-                        }
-                    }
-                }
-                WikiCmd::Show { id, json } => {
-                    let detail = db.show_entry(&id)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&detail)?);
-                    } else if let Some(d) = detail {
-                        println!(
-                            "{} ({}, {}, {}) [{}]",
-                            d.entry.title,
-                            d.entry.entry_type,
-                            d.entry.tier.as_str(),
-                            d.entry.status,
-                            d.entry.id
-                        );
-                        if !d.entry.description.is_empty() {
-                            println!("{}\n", d.entry.description);
-                        }
-                        if !d.open_tasks.is_empty() {
-                            println!("Open tasks ({}):", d.open_tasks.len());
-                            for t in &d.open_tasks {
-                                println!("  - [{}] {}", t.status.as_str(), t.title);
-                            }
-                            println!();
-                        }
-                        if d.linked_cards > 0 {
-                            println!("Linked cards: {}\n", d.linked_cards);
-                        }
-                        if !d.backlinks.is_empty() {
-                            println!(
-                                "Backlinks: {}",
-                                d.backlinks
-                                    .iter()
-                                    .map(|b| b.id.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            );
-                            println!();
-                        }
-                        println!("{}", d.entry.body.trim());
-                    } else {
-                        println!("Entry \"{id}\" not found.");
+            }
+        },
+        Commands::Triage { cmd } => handle_triage(&ctx, cmd).await?,
+        Commands::Undo { json } => {
+            let val = ctx.call(DaemonRequest::Undo).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let rec: UndoReceipt = serde_json::from_value(val)?;
+                println!("Undid: {}", rec.summary);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_task(ctx: &ExecCtx, cmd: TaskCmd) -> Result<()> {
+    match cmd {
+        TaskCmd::Ls {
+            query,
+            project,
+            status,
+            tag,
+            proposed,
+            all,
+            json,
+        } => {
+            let filter = TaskFilter {
+                query,
+                project,
+                status: status.map(Into::into),
+                tag,
+                proposed_only: proposed,
+                include_done: all,
+            };
+            let val = ctx.call(DaemonRequest::TaskList { filter }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let tasks: Vec<Task> = serde_json::from_value(val)?;
+                if tasks.is_empty() {
+                    println!("No matching tasks.");
+                } else {
+                    for t in tasks {
+                        print_task_line(&t);
                     }
                 }
             }
         }
-        Commands::Card { cmd } => {
-            db.rebuild_from_disk(&cfg, &cli.area, now_ms)?;
-            match cmd {
-                CardCmd::Ls {
+        TaskCmd::Add {
+            title,
+            scheduled,
+            deadline,
+            warning_days,
+            repeat,
+            priority,
+            project,
+            refs,
+            tags,
+            notes,
+            proposed,
+            by,
+            json,
+        } => {
+            let val = ctx
+                .call(DaemonRequest::TaskAdd {
+                    req: TaskAddRequest {
+                        title,
+                        scheduled,
+                        deadline,
+                        warning_days,
+                        repeat,
+                        priority: priority.map(Into::into),
+                        project,
+                        refs,
+                        tags,
+                        notes,
+                        proposed,
+                        actor: by,
+                    },
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let task: Task = serde_json::from_value(val)?;
+                let label = if proposed {
+                    "Proposed task"
+                } else {
+                    "Added task"
+                };
+                println!("{label} {} · {}", task.id, task.title);
+            }
+        }
+        TaskCmd::Set {
+            id,
+            title,
+            status,
+            scheduled,
+            deadline,
+            warning_days,
+            clear_warning,
+            repeat,
+            priority,
+            clear_priority,
+            project,
+            clear_project,
+            notes,
+            stop_clock,
+            by,
+            json,
+        } => {
+            let req = TaskSetRequest {
+                id,
+                title,
+                status: status.map(Into::into),
+                scheduled,
+                deadline,
+                warning_days: if clear_warning {
+                    Some(None)
+                } else {
+                    warning_days.map(Some)
+                },
+                repeat,
+                priority: if clear_priority {
+                    Some(None)
+                } else {
+                    priority.map(|p| Some(p.into()))
+                },
+                project: if clear_project {
+                    Some(None)
+                } else {
+                    project.map(Some)
+                },
+                notes: notes.map(Some),
+                stop_clock,
+                actor: by,
+            };
+            let val = ctx.call(DaemonRequest::TaskSet { req }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let task: Task = serde_json::from_value(val)?;
+                println!(
+                    "Updated {} · [{}] {}",
+                    task.id,
+                    task.status.as_str(),
+                    task.title
+                );
+            }
+        }
+        TaskCmd::Done {
+            id,
+            on,
+            stop_clock,
+            by,
+            json,
+        } => {
+            let val = ctx
+                .call(DaemonRequest::TaskDone {
+                    id,
+                    on,
+                    stop_clock,
+                    actor: by,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let rec: TaskDoneReceipt = serde_json::from_value(val)?;
+                if rec.repeated {
+                    let next = rec
+                        .task
+                        .scheduled
+                        .as_deref()
+                        .or(rec.task.deadline.as_deref())
+                        .unwrap_or("next");
+                    println!("Completed {} (advanced to {next})", rec.task.title);
+                } else {
+                    println!("Completed {}", rec.task.title);
+                }
+            }
+        }
+        TaskCmd::Reopen { id, json } => {
+            let val = ctx.call(DaemonRequest::TaskReopen { id }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let task: Task = serde_json::from_value(val)?;
+                println!("Reopened {}", task.title);
+            }
+        }
+        TaskCmd::Rm { id, json } => {
+            let val = ctx.call(DaemonRequest::TaskRm { id }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let task: Task = serde_json::from_value(val)?;
+                println!("Removed task {}", task.title);
+            }
+        }
+        TaskCmd::MoveOverdue { target_date, json } => {
+            let val = ctx
+                .call(DaemonRequest::TaskMoveOverdue { target_date })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!(
+                    "Moved {} overdue task(s).",
+                    val["moved"].as_u64().unwrap_or(0)
+                );
+            }
+        }
+        TaskCmd::Clock { cmd } => match cmd {
+            ClockCmd::Start {
+                task_id,
+                note,
+                by,
+                json,
+            } => {
+                let val = ctx
+                    .call(DaemonRequest::ClockStart {
+                        task_id,
+                        note,
+                        actor: by,
+                    })
+                    .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&val)?);
+                } else {
+                    println!(
+                        "Clock started (session {})",
+                        val["session_id"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            ClockCmd::Stop { note, by, json } => {
+                let val = ctx
+                    .call(DaemonRequest::ClockStop { note, actor: by })
+                    .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&val)?);
+                } else {
+                    println!(
+                        "Clock stopped (session {})",
+                        val["session_id"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            ClockCmd::Note { note, by, json } => {
+                let val = ctx
+                    .call(DaemonRequest::ClockNote { note, actor: by })
+                    .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&val)?);
+                } else {
+                    println!("Updated running work session note.");
+                }
+            }
+            ClockCmd::Status { json } => {
+                let val = ctx.call(DaemonRequest::Status).await?;
+                let counts: SummaryCounts = serde_json::from_value(val)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&counts.active_work)?);
+                } else if let Some(w) = counts.active_work {
+                    let elapsed =
+                        (Timestamp::now().as_millisecond() - w.started_at_ms).max(0) / 1000;
+                    println!(
+                        "Running on {} ({:02}:{:02}:{:02})",
+                        w.task_title.as_deref().unwrap_or(&w.task_id),
+                        elapsed / 3600,
+                        (elapsed % 3600) / 60,
+                        elapsed % 60
+                    );
+                    if let Some(n) = w.note {
+                        println!("  note: {n}");
+                    }
+                } else {
+                    println!("No work session running.");
+                }
+            }
+        },
+    }
+    Ok(())
+}
+
+async fn handle_card(ctx: &ExecCtx, cmd: CardCmd) -> Result<()> {
+    match cmd {
+        CardCmd::Ls {
+            deck,
+            due,
+            new,
+            proposed,
+            json,
+        } => {
+            let val = ctx
+                .call(DaemonRequest::CardList {
                     deck,
                     due,
                     new,
                     proposed,
-                    json,
-                } => {
-                    let units = db.list_card_units(now_ms, deck.as_deref(), due, new, proposed)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&units)?);
-                    } else if units.is_empty() {
-                        println!("No matching cards.");
-                    } else {
-                        for u in units {
-                            let state = if u.is_new {
-                                "new".to_owned()
-                            } else {
-                                format!("{}d", u.interval_days)
-                            };
-                            println!(
-                                "[{} · {} · {}] {} -> {}",
-                                u.deck, u.unit_key, state, u.front, u.back
-                            );
-                        }
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let units: Vec<CardUnitRow> = serde_json::from_value(val)?;
+                if units.is_empty() {
+                    println!("No matching cards.");
+                } else {
+                    for u in units {
+                        let state = if u.is_new {
+                            "new".to_owned()
+                        } else {
+                            format!("{}d", u.interval_days)
+                        };
+                        println!(
+                            "{} [{}:{} · {} · {}] {} -> {}",
+                            u.card_id,
+                            u.deck,
+                            u.unit_key,
+                            state,
+                            u.proposal.as_str(),
+                            u.front,
+                            u.back
+                        );
                     }
                 }
-                CardCmd::Stats { deck, json } => {
-                    let stats = db.review_stats(&today, now_ms, deck.as_deref())?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&stats)?);
-                    } else {
+            }
+        }
+        CardCmd::Stats { deck, json } => {
+            let val = ctx.call(DaemonRequest::CardStats { deck }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let stats: ReviewStats = serde_json::from_value(val)?;
+                println!(
+                    "Review stats ({}): {} due, {} new, {} active ({} suspended)",
+                    stats.date,
+                    stats.due_review,
+                    stats.due_new,
+                    stats.total_units,
+                    stats.suspended_units
+                );
+                if let Some(ret) = stats.retention_30d {
+                    println!(
+                        "Retention (30d): {:.1}% · Last 7d: {} · Streak: {}d",
+                        ret * 100.0,
+                        stats.reviews_last_7d,
+                        stats.streak_days
+                    );
+                }
+            }
+        }
+        CardCmd::Add(args) => {
+            let CardAddArgs {
+                front,
+                back,
+                bidirectional,
+                cloze,
+                deck,
+                hint,
+                notes,
+                source,
+                locator,
+                tags,
+                proposed,
+                by,
+                json,
+            } = *args;
+            let body = match (cloze, front, back) {
+                (Some(text), None, None) => CardBody::Cloze { text },
+                (None, Some(f), Some(b)) => CardBody::Basic {
+                    front: f,
+                    back: b,
+                    bidirectional,
+                },
+                _ => {
+                    return Err(validation(
+                        "provide either `--front ... --back ...` or `--cloze ...`",
+                    ));
+                }
+            };
+            let val = ctx
+                .call(DaemonRequest::CardAdd {
+                    req: CardAddRequest {
+                        body,
+                        deck,
+                        hint,
+                        notes,
+                        source,
+                        locator,
+                        tags,
+                        proposed,
+                        actor: by,
+                    },
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let card: Card = serde_json::from_value(val)?;
+                let verb = if proposed { "Proposed" } else { "Added" };
+                println!("{verb} card {} in {}", card.id, card.deck);
+            }
+        }
+        CardCmd::Suspend { id, json } => {
+            let val = ctx
+                .call(DaemonRequest::CardSuspend {
+                    id,
+                    suspended: true,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("Suspended card {}", val["id"].as_str().unwrap_or(""));
+            }
+        }
+        CardCmd::Resume { id, json } => {
+            let val = ctx
+                .call(DaemonRequest::CardSuspend {
+                    id,
+                    suspended: false,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("Resumed card {}", val["id"].as_str().unwrap_or(""));
+            }
+        }
+        CardCmd::Rm { id, json } => {
+            let val = ctx.call(DaemonRequest::CardRm { id }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("Removed card {}", val["id"].as_str().unwrap_or(""));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_review(ctx: &ExecCtx, cmd: ReviewCmd) -> Result<()> {
+    match cmd {
+        ReviewCmd::Next { deck, json } => {
+            let due_val = ctx
+                .call(DaemonRequest::CardList {
+                    deck: deck.clone(),
+                    due: true,
+                    new: false,
+                    proposed: false,
+                })
+                .await?;
+            let mut units: Vec<CardUnitRow> = serde_json::from_value(due_val)?;
+            if units.is_empty() {
+                let new_val = ctx
+                    .call(DaemonRequest::CardList {
+                        deck,
+                        due: false,
+                        new: true,
+                        proposed: false,
+                    })
+                    .await?;
+                units = serde_json::from_value(new_val)?;
+            }
+            let Some(first) = units.into_iter().next() else {
+                if json {
+                    println!("null");
+                } else {
+                    println!("All caught up.");
+                }
+                return Ok(());
+            };
+            let detail_val = ctx
+                .call(DaemonRequest::CardUnitDetail {
+                    card_id: first.card_id,
+                    unit_key: first.unit_key,
+                })
+                .await?;
+            let Some(detail) = serde_json::from_value::<Option<CardUnitDetail>>(detail_val)? else {
+                return Ok(());
+            };
+            let now_ms = Timestamp::now().as_millisecond();
+            let previews = fsrs::previews(&detail.schedule, now_ms);
+            if json {
+                let payload = serde_json::json!({
+                    "card": detail,
+                    "previews": previews.iter().map(|(g, s)| serde_json::json!({
+                        "grade": g.as_str(),
+                        "interval_days": s.interval_days,
+                    })).collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("[{} · {}]", detail.deck, detail.unit_key);
+                println!("Front: {}", detail.front);
+                if let Some(h) = &detail.hint {
+                    println!("Hint:  {h}");
+                }
+                println!("Back:  {}", detail.back);
+                if let Some(n) = &detail.notes {
+                    println!("Notes: {n}");
+                }
+                let p_str = previews
+                    .iter()
+                    .map(|(g, s)| format!("{}={}d", g.as_str(), s.interval_days))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                println!("Next:  {p_str}");
+            }
+        }
+        ReviewCmd::Grade {
+            card_id,
+            unit_key,
+            grade,
+            by,
+            json,
+        } => {
+            let val = ctx
+                .call(DaemonRequest::ReviewGrade {
+                    card_id,
+                    unit_key,
+                    grade: grade.into(),
+                    actor: by,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let rec: ReviewGradeReceipt = serde_json::from_value(val)?;
+                println!(
+                    "Graded {}:{} as {} (next in {}d)",
+                    rec.card_id,
+                    rec.unit_key,
+                    rec.grade.as_str(),
+                    rec.schedule.interval_days
+                );
+            }
+        }
+        ReviewCmd::Undo { event_id, by, json } => {
+            let val = ctx
+                .call(DaemonRequest::ReviewUndo {
+                    target_event_id: event_id,
+                    actor: by,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!(
+                    "Undid review event {}",
+                    val["undone_event_id"].as_str().unwrap_or("")
+                );
+            }
+        }
+        ReviewCmd::Reset {
+            card_id,
+            unit_key,
+            by,
+            json,
+        } => {
+            let val = ctx
+                .call(DaemonRequest::ReviewReset {
+                    card_id,
+                    unit_key,
+                    actor: by,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!(
+                    "Reset progress (event {})",
+                    val["event_id"].as_str().unwrap_or("")
+                );
+            }
+        }
+        ReviewCmd::Flush { json } => {
+            let val = ctx.call(DaemonRequest::FlushGit).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else if val["committed"].as_bool() == Some(true) {
+                println!("Committed pending event log.");
+            } else {
+                println!("No uncommitted event changes.");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
+    match cmd {
+        WikiCmd::Lookup { name, json } => {
+            let val = ctx
+                .call(DaemonRequest::WikiLookup { name: name.clone() })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let hits: Vec<EntrySummary> = serde_json::from_value(val)?;
+                if hits.is_empty() {
+                    println!("No entry named \"{name}\".");
+                } else {
+                    for h in hits {
                         println!(
-                            "Review stats ({}): {} due, {} new, {} active ({} suspended)",
-                            stats.date,
-                            stats.due_review,
-                            stats.due_new,
-                            stats.total_units,
-                            stats.suspended_units
+                            "{} ({}, {}, {}) {}",
+                            h.title,
+                            h.entry_type,
+                            h.tier.as_str(),
+                            h.status,
+                            h.id
                         );
-                        if let Some(ret) = stats.retention_30d {
-                            println!(
-                                "Retention (30d): {:.1}% · Last 7d: {} · Streak: {}d",
-                                ret * 100.0,
-                                stats.reviews_last_7d,
-                                stats.streak_days
-                            );
+                        if !h.description.is_empty() {
+                            println!("  {}", h.description);
                         }
                     }
                 }
             }
         }
+        WikiCmd::Search {
+            words,
+            entry_type,
+            limit,
+            json,
+        } => {
+            let query = words.join(" ");
+            let val = ctx
+                .call(DaemonRequest::WikiSearch {
+                    query,
+                    entry_type,
+                    limit,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let hits: Vec<EntrySummary> = serde_json::from_value(val)?;
+                if hits.is_empty() {
+                    println!("No matches.");
+                } else {
+                    for h in hits {
+                        println!("{} ({}, {}) {}", h.title, h.entry_type, h.status, h.id);
+                        if !h.description.is_empty() {
+                            println!("  {}", h.description);
+                        }
+                    }
+                }
+            }
+        }
+        WikiCmd::List { entry_type, json } => {
+            let val = ctx.call(DaemonRequest::WikiList { entry_type }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let hits: Vec<EntrySummary> = serde_json::from_value(val)?;
+                for h in hits {
+                    println!("[{}] {} ({})", h.entry_type, h.title, h.id);
+                }
+            }
+        }
+        WikiCmd::Show { id, json } => {
+            let val = ctx.call(DaemonRequest::WikiShow { id: id.clone() }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else if let Some(d) = serde_json::from_value::<Option<EntryDetail>>(val)? {
+                println!(
+                    "{} ({}, {}, {}) [{}]",
+                    d.entry.title,
+                    d.entry.entry_type,
+                    d.entry.tier.as_str(),
+                    d.entry.status,
+                    d.entry.id
+                );
+                if !d.entry.description.is_empty() {
+                    println!("{}\n", d.entry.description);
+                }
+                if !d.open_tasks.is_empty() {
+                    println!("Open tasks ({}):", d.open_tasks.len());
+                    for t in &d.open_tasks {
+                        print_task_line(t);
+                    }
+                    println!();
+                }
+                if d.linked_cards > 0 {
+                    println!("Linked cards: {}\n", d.linked_cards);
+                }
+                if !d.backlinks.is_empty() {
+                    println!(
+                        "Backlinks: {}",
+                        d.backlinks
+                            .iter()
+                            .map(|b| b.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    println!();
+                }
+                println!("{}", d.entry.body.trim());
+            } else {
+                println!("Entry \"{id}\" not found.");
+            }
+        }
     }
-
     Ok(())
 }
 
-fn print_task_group(label: &str, rows: &[tessera::model::Task]) {
+async fn handle_triage(ctx: &ExecCtx, cmd: TriageCmd) -> Result<()> {
+    match cmd {
+        TriageCmd::Ls { json } => {
+            let val = ctx.call(DaemonRequest::TriageList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let items: Vec<TriageItem> = serde_json::from_value(val)?;
+                if items.is_empty() {
+                    println!("Triage queue is clear.");
+                } else {
+                    for item in items {
+                        match item {
+                            TriageItem::ProposedTask { task } => {
+                                println!("[proposed task] {} · {}", task.id, task.title);
+                            }
+                            TriageItem::ProposedCard {
+                                card_id,
+                                deck,
+                                front,
+                                back,
+                                ..
+                            } => {
+                                println!("[proposed card] {card_id} ({deck}) {front} -> {back}");
+                            }
+                            TriageItem::WikiDraft {
+                                id,
+                                entry_type,
+                                title,
+                                ..
+                            } => {
+                                println!("[wiki draft]    {id} ({entry_type}) {title}");
+                            }
+                            TriageItem::WikiStale {
+                                id,
+                                entry_type,
+                                title,
+                                stale_after,
+                                ..
+                            } => {
+                                let due = stale_after.as_deref().unwrap_or("malformed");
+                                println!("[revisit {due}] {id} ({entry_type}) {title}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TriageCmd::Accept {
+            id,
+            scheduled,
+            json,
+        } => {
+            let val = ctx
+                .call(DaemonRequest::TriageAccept {
+                    id,
+                    schedule: scheduled,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("{}", val["summary"].as_str().unwrap_or("Accepted."));
+            }
+        }
+        TriageCmd::Dismiss { id, json } => {
+            let val = ctx.call(DaemonRequest::TriageDismiss { id }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("{}", val["summary"].as_str().unwrap_or("Dismissed."));
+            }
+        }
+        TriageCmd::Revisit { id, date, json } => {
+            let val = ctx.call(DaemonRequest::TriageRevisit { id, date }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("{}", val["summary"].as_str().unwrap_or("Updated revisit."));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_task_group(label: &str, rows: &[Task]) {
     if rows.is_empty() {
         return;
     }
     println!("\n{label} ({}):", rows.len());
     for t in rows {
-        let mut meta = Vec::new();
-        if let Some(s) = &t.scheduled {
-            meta.push(match &t.scheduled_time {
-                Some(tm) => format!("@{s} {tm}"),
-                None => format!("@{s}"),
-            });
-        }
-        if let Some(d) = &t.deadline {
-            meta.push(format!("due {d}"));
-        }
-        if let Some(p) = &t.project {
-            meta.push(p.clone());
-        }
-        let suffix = if meta.is_empty() {
-            String::new()
-        } else {
-            format!("  ({})", meta.join(" · "))
-        };
-        println!("  [{}] {}{suffix}", t.status.as_str(), t.title);
+        print_task_line(t);
     }
+}
+
+fn print_task_line(t: &Task) {
+    let mut meta = Vec::new();
+    if let Some(s) = &t.scheduled {
+        meta.push(match &t.scheduled_time {
+            Some(tm) => format!("@{s} {tm}"),
+            None => format!("@{s}"),
+        });
+    }
+    if let Some(d) = &t.deadline {
+        meta.push(format!("due {d}"));
+    }
+    if let Some(p) = &t.priority {
+        meta.push(format!("!{}", p.as_str()));
+    }
+    if let Some(proj) = &t.project {
+        meta.push(proj.clone());
+    }
+    let suffix = if meta.is_empty() {
+        String::new()
+    } else {
+        format!("  ({})", meta.join(" · "))
+    };
+    println!("  [{}] {}  {}{suffix}", t.status.as_str(), t.id, t.title);
 }

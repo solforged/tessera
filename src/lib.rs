@@ -1,6 +1,7 @@
 pub mod calendar;
 pub mod cloze;
 pub mod config;
+pub mod daemon;
 pub mod date_parse;
 pub mod error;
 pub mod events;
@@ -9,4 +10,5 @@ pub mod index;
 pub mod lock;
 pub mod model;
 pub mod okf;
+pub mod ops;
 pub mod yaml_store;
