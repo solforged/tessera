@@ -27,3 +27,41 @@ run = "cargo build --release --locked"
 [tasks.check]
 description = "Run lint and test checks"
 depends = ["lint", "test"]
+
+[tasks."tern:link"]
+description = "Link and reload the bundled Tern plugin"
+run = """
+set -euo pipefail
+tern plugin link "{{config_root}}/tern"
+if ! out=$(tern plugin reload tessera 2>&1); then
+  if printf '%s' "$out" | grep -q "no daemon running"; then
+    echo "Linked {{config_root}}/tern (no Tern daemon running; reload when Tern starts)"
+  else
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+fi
+"""
+
+[tasks.install]
+description = "Build release tessera, install to ~/.local/bin/tessera, and link/reload the Tern plugin"
+depends = ["build"]
+run = """
+set -euo pipefail
+bin_dir="${HOME}/.local/bin"
+mkdir -p "$bin_dir"
+src="${CARGO_TARGET_DIR:-target}/release/tessera"
+
+if [ -x "$bin_dir/tessera" ]; then
+  "$bin_dir/tessera" daemon --stop >/dev/null 2>&1 || true
+fi
+
+tmp="$bin_dir/.tessera.tmp.$$"
+install -m 755 "$src" "$tmp"
+mv -f "$tmp" "$bin_dir/tessera"
+echo "Installed $bin_dir/tessera"
+
+if command -v tern >/dev/null 2>&1; then
+  mise run tern:link
+fi
+"""

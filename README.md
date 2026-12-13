@@ -13,16 +13,21 @@ v0.3 Markdown wiki (`~/.local/share/memory-wiki`).
   merge conflicts.
 - **Rebuildable local SQLite cache** (`$XDG_CACHE_HOME/tessera/index.db`) powers
   instant FTS5 search, backlinks, agendas, and FSRS scheduling.
+- **Tern-native UI** (`tessera open`, `tessera show <id>`, and the bundled `tern/`
+  plugin) provides a persistent tabbed hub (`Agenda | Review | Wiki | Triage`),
+  beside-pane entry viewer, live work-clock bar widget, palette capture, and Carly
+  tools, with automatic plain-text fallback outside Tern.
 
-See [docs/design.md](docs/design.md) for the full architecture and delivery plan.
+See [docs/design.md](docs/design.md) for the full architecture and delivery plan,
+and [skills/tessera/SKILL.md](skills/tessera/SKILL.md) for agent usage.
 The earlier v1 block-outliner, Solid web client, and Tauri apps are preserved on
 the `archive/v1-outliner` branch and `v1-outliner-archive` tag.
 
-## Development
+## Development & Install
 
 ```sh
-mise run test
-mise run lint
+mise run check     # fmt, clippy -D warnings, nextest
+mise run install   # build release binary to ~/.local/bin/tessera and link tern/ plugin
 ```
 
 ## License

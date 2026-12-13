@@ -17,6 +17,8 @@ use tessera::ops::{
     CardAddRequest, ReviewGradeReceipt, SourceAddRequest, TaskAddRequest, TaskDoneReceipt,
     TaskSetRequest, UndoReceipt,
 };
+use tessera::ui::hub::{self, HubTab};
+use tessera::ui::show;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -110,8 +112,38 @@ impl From<GradeArg> for Grade {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TabArg {
+    Agenda,
+    Review,
+    Wiki,
+    Triage,
+}
+
+impl From<TabArg> for HubTab {
+    fn from(value: TabArg) -> Self {
+        match value {
+            TabArg::Agenda => Self::Agenda,
+            TabArg::Review => Self::Review,
+            TabArg::Wiki => Self::Wiki,
+            TabArg::Triage => Self::Triage,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Open the interactive Tessera hub (Agenda | Review | Wiki | Triage)
+    Open {
+        /// Initial tab to show
+        #[arg(long, value_enum, default_value_t = TabArg::Agenda)]
+        tab: TabArg,
+    },
+    /// Open a focused beside-pane view of a wiki entry (with plain-text fallback)
+    Show {
+        /// Entry id (e.g. projects/tessera) or slug
+        id: String,
+    },
     /// Run or stop the local Unix-socket daemon
     Daemon {
         /// Stop a running daemon gracefully
@@ -150,10 +182,13 @@ enum Commands {
         #[command(subcommand)]
         cmd: CardCmd,
     },
-    /// Grade, preview, undo, or reset FSRS card reviews
+    /// Study due FSRS cards interactively, or grade/preview/undo/reset from CLI
     Review {
+        /// Optional deck to launch directly into an interactive review session
+        #[arg(long)]
+        deck: Option<String>,
         #[command(subcommand)]
-        cmd: ReviewCmd,
+        cmd: Option<ReviewCmd>,
     },
     /// Look up, search, list, and show OKF wiki entries
     Wiki {
@@ -168,7 +203,7 @@ enum Commands {
     /// Triage wiki drafts, due revisits, and proposed tasks/cards
     Triage {
         #[command(subcommand)]
-        cmd: TriageCmd,
+        cmd: Option<TriageCmd>,
     },
     /// Undo the most recent local Tessera mutation
     Undo {
@@ -573,6 +608,32 @@ async fn run() -> Result<()> {
     };
 
     match cli.command {
+        Commands::Open { tab } => {
+            let client = DaemonClient::new(ctx.socket_path.clone());
+            hub::run_hub(
+                &ctx.cfg,
+                &client,
+                ctx.socket_path.clone(),
+                ctx.root_override.as_deref(),
+                ctx.cache_override.as_deref(),
+                &ctx.area,
+                tab.into(),
+                None,
+            )
+            .await?;
+        }
+        Commands::Show { id } => {
+            let client = DaemonClient::new(ctx.socket_path.clone());
+            show::run_show(
+                &ctx.cfg,
+                &client,
+                ctx.root_override.as_deref(),
+                ctx.cache_override.as_deref(),
+                &ctx.area,
+                &id,
+            )
+            .await?;
+        }
         Commands::Daemon { stop } => {
             if stop {
                 let client = DaemonClient::new(ctx.socket_path.clone());
@@ -661,7 +722,23 @@ async fn run() -> Result<()> {
         }
         Commands::Task { cmd } => handle_task(&ctx, cmd).await?,
         Commands::Card { cmd } => handle_card(&ctx, cmd).await?,
-        Commands::Review { cmd } => handle_review(&ctx, cmd).await?,
+        Commands::Review { deck, cmd } => match cmd {
+            Some(sub) => handle_review(&ctx, sub).await?,
+            None => {
+                let client = DaemonClient::new(ctx.socket_path.clone());
+                hub::run_hub(
+                    &ctx.cfg,
+                    &client,
+                    ctx.socket_path.clone(),
+                    ctx.root_override.as_deref(),
+                    ctx.cache_override.as_deref(),
+                    &ctx.area,
+                    HubTab::Review,
+                    Some(deck),
+                )
+                .await?;
+            }
+        },
         Commands::Wiki { cmd } => handle_wiki(&ctx, cmd).await?,
         Commands::Source { cmd } => match cmd {
             SourceCmd::Add {
@@ -704,7 +781,23 @@ async fn run() -> Result<()> {
                 }
             }
         },
-        Commands::Triage { cmd } => handle_triage(&ctx, cmd).await?,
+        Commands::Triage { cmd } => match cmd {
+            Some(sub) => handle_triage(&ctx, sub).await?,
+            None => {
+                let client = DaemonClient::new(ctx.socket_path.clone());
+                hub::run_hub(
+                    &ctx.cfg,
+                    &client,
+                    ctx.socket_path.clone(),
+                    ctx.root_override.as_deref(),
+                    ctx.cache_override.as_deref(),
+                    &ctx.area,
+                    HubTab::Triage,
+                    None,
+                )
+                .await?;
+            }
+        },
         Commands::Undo { json } => {
             let val = ctx.call(DaemonRequest::Undo).await?;
             if json {

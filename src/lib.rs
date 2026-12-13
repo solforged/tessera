@@ -11,4 +11,5 @@ pub mod lock;
 pub mod model;
 pub mod okf;
 pub mod ops;
+pub mod ui;
 pub mod yaml_store;
