@@ -859,7 +859,8 @@ fn main() -> ExitCode {
         .first()
         .and_then(|s| std::path::Path::new(s).file_name())
         .and_then(|s| s.to_str())
-        .is_some_and(|name| name == "wiki");
+        .is_some_and(|name| name == "wiki")
+        || std::env::var_os("TESSERA_COMPAT").is_some_and(|v| v == "wiki");
 
     if raw_args.get(1).map(String::as_str) == Some("hook")
         && !raw_args.iter().any(|a| a == "--help" || a == "-h")

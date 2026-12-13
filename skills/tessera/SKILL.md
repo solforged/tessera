@@ -1,6 +1,6 @@
 ---
 name: tessera
-description: Manage the user's OKF memory-wiki prose, tasks, work clock, FSRS-6 spaced-repetition cards, reading sources, Git sync, private areas, and 3-pillar overnight dream synthesis. Use when asked to look up or record wiki knowledge, capture tasks, create flashcards, log a source, check today's agenda, clock work, or review triage items.
+description: Look up or record what a name, term, project, current focus, or past investigation means in the user's memory-wiki, and manage tasks, work clock, FSRS-6 spaced-repetition cards, reading sources, and triage. Use before guessing at unfamiliar jargon, when asked to remember something, or when capturing tasks, flashcards, sources, agendas, or clocked work.
 ---
 
 # Tessera
