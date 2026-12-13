@@ -142,9 +142,13 @@ pub enum DaemonRequest {
     TriageAccept {
         id: String,
         schedule: Option<String>,
+        #[serde(default)]
+        human_confirmed: bool,
     },
     TriageDismiss {
         id: String,
+        #[serde(default)]
+        human_confirmed: bool,
     },
     TriageRevisit {
         id: String,
@@ -559,6 +563,7 @@ fn execute_on_db(
         today: &today,
         now_ms,
         commit_git,
+        caller_is_human: false,
     };
     let event_ctx = OpContext {
         commit_git: if batch_event_commits {
@@ -761,12 +766,27 @@ fn execute_on_db(
             mutated(serde_json::json!({ "id": id }), "source_add")
         }
         DaemonRequest::TriageList => read(serde_json::to_value(db.triage_items()?)?),
-        DaemonRequest::TriageAccept { id, schedule } => {
-            let summary = ops::triage_accept(&op_ctx, db, &id, schedule.as_deref())?;
+        DaemonRequest::TriageAccept {
+            id,
+            schedule,
+            human_confirmed,
+        } => {
+            let triage_ctx = OpContext {
+                caller_is_human: human_confirmed,
+                ..op_ctx
+            };
+            let summary = ops::triage_accept(&triage_ctx, db, &id, schedule.as_deref())?;
             mutated(serde_json::json!({ "summary": summary }), "triage_accept")
         }
-        DaemonRequest::TriageDismiss { id } => {
-            let summary = ops::triage_dismiss(&op_ctx, db, &id)?;
+        DaemonRequest::TriageDismiss {
+            id,
+            human_confirmed,
+        } => {
+            let triage_ctx = OpContext {
+                caller_is_human: human_confirmed,
+                ..op_ctx
+            };
+            let summary = ops::triage_dismiss(&triage_ctx, db, &id)?;
             mutated(serde_json::json!({ "summary": summary }), "triage_dismiss")
         }
         DaemonRequest::TriageRevisit { id, date } => {
@@ -856,6 +876,18 @@ impl DaemonClient {
         }
         cmd.arg("--area").arg(area);
         cmd.arg("daemon").arg("--socket").arg(&self.socket_path);
+        // Strip transient caller agent-session flags so a daemon auto-started from an agent
+        // CLI call never poisons subsequent human Tern hub sessions; per-request policy checks
+        // run at the caller boundary and via `human_confirmed`.
+        for var in [
+            "ANTIGRAVITY_AGENT",
+            "CLAUDECODE",
+            "PI_CODING_AGENT_DIR",
+            "OMP_PROFILE",
+            "MEMORY_WIKI_DEFAULT_ONLY",
+        ] {
+            cmd.env_remove(var);
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

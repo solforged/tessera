@@ -756,6 +756,7 @@ pub fn apply_dream_plan(
         today: &today,
         now_ms,
         commit_git: !dry_run,
+        caller_is_human: false,
     };
 
     let mut seen_task_titles: BTreeSet<String> = yaml_store::load_all_tasks(&cfg.wiki_root)

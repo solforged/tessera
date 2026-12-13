@@ -40,6 +40,9 @@ pub struct OpContext<'a> {
     pub today: &'a str,
     pub now_ms: i64,
     pub commit_git: bool,
+    /// True only when the originating caller (CLI or interactive TSP hub) runs outside an
+    /// agent / default-only environment, authorizing human-only OKF draft verify/deprecate.
+    pub caller_is_human: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1413,7 +1416,7 @@ pub fn triage_accept(
     }
     // Otherwise check OKF wiki draft -> native verify (human-only).
     if db.show_entry(id)?.is_some() {
-        if cfg.default_only || crate::config::is_agent_env() {
+        if !ctx.caller_is_human {
             return Err(TesseraError::Policy(
                 "only the human user may verify wiki entries".into(),
             ));
@@ -1438,7 +1441,7 @@ pub fn triage_dismiss(ctx: &OpContext<'_>, db: &mut IndexDb, id: &str) -> Result
         return set_card_proposal(ctx, db, &card, ProposalState::Dismissed);
     }
     if db.show_entry(id)?.is_some() {
-        if cfg.default_only || crate::config::is_agent_env() {
+        if !ctx.caller_is_human {
             return Err(TesseraError::Policy(
                 "only the human user may deprecate wiki entries from triage".into(),
             ));
@@ -1937,6 +1940,7 @@ mod tests {
             today,
             now_ms: t,
             commit_git: false,
+            caller_is_human: true,
         };
 
         let task = task_add(
@@ -2013,6 +2017,7 @@ mod tests {
             today,
             now_ms: t,
             commit_git: false,
+            caller_is_human: true,
         };
 
         let src_id = source_add(
@@ -2091,5 +2096,18 @@ mod tests {
                 .cards_due_new,
             1
         );
+
+        // Wiki draft verification requires caller_is_human == true.
+        let agent_ctx = OpContext {
+            caller_is_human: false,
+            ..ctx(now_ms + 1_000)
+        };
+        assert!(matches!(
+            triage_accept(&agent_ctx, &mut db, &src_id, None),
+            Err(TesseraError::Policy(_))
+        ));
+        triage_accept(&ctx(now_ms + 1_000), &mut db, &src_id, None).unwrap();
+        let verified = db.show_entry(&src_id).unwrap().unwrap();
+        assert_eq!(verified.entry.status, "stable");
     }
 }

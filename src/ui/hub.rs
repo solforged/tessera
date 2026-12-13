@@ -2364,31 +2364,49 @@ async fn apply_msg(
             }
         },
         HubMsg::SelectTriage(id) => app.selected_triage_id = Some(id),
-        HubMsg::TriageAccept(id, schedule) => match client
-            .request_or_start(
-                &DaemonRequest::TriageAccept { id, schedule },
-                root,
-                cache,
-                area,
-            )
-            .await
-        {
-            Ok(v) => {
-                app.notify(v["summary"].as_str().unwrap_or("Accepted."), false);
-                reload_all(app, client, root, cache, area).await?;
+        HubMsg::TriageAccept(id, schedule) => {
+            let human_confirmed = !cfg.default_only && !crate::config::is_agent_env();
+            match client
+                .request_or_start(
+                    &DaemonRequest::TriageAccept {
+                        id,
+                        schedule,
+                        human_confirmed,
+                    },
+                    root,
+                    cache,
+                    area,
+                )
+                .await
+            {
+                Ok(v) => {
+                    app.notify(v["summary"].as_str().unwrap_or("Accepted."), false);
+                    reload_all(app, client, root, cache, area).await?;
+                }
+                Err(e) => app.notify(e.to_string(), true),
             }
-            Err(e) => app.notify(e.to_string(), true),
-        },
-        HubMsg::TriageDismiss(id) => match client
-            .request_or_start(&DaemonRequest::TriageDismiss { id }, root, cache, area)
-            .await
-        {
-            Ok(v) => {
-                app.notify(v["summary"].as_str().unwrap_or("Dismissed."), false);
-                reload_all(app, client, root, cache, area).await?;
+        }
+        HubMsg::TriageDismiss(id) => {
+            let human_confirmed = !cfg.default_only && !crate::config::is_agent_env();
+            match client
+                .request_or_start(
+                    &DaemonRequest::TriageDismiss {
+                        id,
+                        human_confirmed,
+                    },
+                    root,
+                    cache,
+                    area,
+                )
+                .await
+            {
+                Ok(v) => {
+                    app.notify(v["summary"].as_str().unwrap_or("Dismissed."), false);
+                    reload_all(app, client, root, cache, area).await?;
+                }
+                Err(e) => app.notify(e.to_string(), true),
             }
-            Err(e) => app.notify(e.to_string(), true),
-        },
+        }
         HubMsg::TriageRevisit(id, date) => match client
             .request_or_start(
                 &DaemonRequest::TriageRevisit { id, date },

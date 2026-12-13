@@ -2513,10 +2513,12 @@ async fn handle_triage(ctx: &ExecCtx, cmd: TriageCmd) -> Result<()> {
             scheduled,
             json,
         } => {
+            let human_confirmed = !ctx.cfg.default_only && !is_agent_env();
             let val = ctx
                 .call(DaemonRequest::TriageAccept {
                     id,
                     schedule: scheduled,
+                    human_confirmed,
                 })
                 .await?;
             if json {
@@ -2526,7 +2528,13 @@ async fn handle_triage(ctx: &ExecCtx, cmd: TriageCmd) -> Result<()> {
             }
         }
         TriageCmd::Dismiss { id, json } => {
-            let val = ctx.call(DaemonRequest::TriageDismiss { id }).await?;
+            let human_confirmed = !ctx.cfg.default_only && !is_agent_env();
+            let val = ctx
+                .call(DaemonRequest::TriageDismiss {
+                    id,
+                    human_confirmed,
+                })
+                .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&val)?);
             } else {
