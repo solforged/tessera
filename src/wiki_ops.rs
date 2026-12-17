@@ -478,6 +478,16 @@ pub fn update_log_text(existing: Option<&str>, date: &str, entry: &str) -> Strin
     out
 }
 
+/// Sort key for entry lines in `index.md`: case-insensitive, lowercase first on
+/// ties. The JS memory-wiki orders them with `localeCompare`, and both tools
+/// rebuild the index after every sync, so a different order makes them undo
+/// each other's index in a new commit on each pass. Matches `localeCompare`
+/// for letters, digits, spaces and common punctuation, not for accented
+/// letters.
+fn index_title_key(title: &str) -> (String, std::cmp::Reverse<String>) {
+    (title.to_lowercase(), std::cmp::Reverse(title.to_owned()))
+}
+
 /// Renders every OKF §8 `index.md` for `area`, preserving root frontmatter.
 pub fn render_indexes(
     cfg: &AppConfig,
@@ -548,7 +558,7 @@ pub fn render_indexes(
         for t in types {
             let mut matching: Vec<&WikiEntry> =
                 node.files.iter().filter(|e| e.entry_type == t).collect();
-            matching.sort_by(|a, b| a.title.cmp(&b.title));
+            matching.sort_by_cached_key(|e| index_title_key(&e.title));
             let lines: Vec<String> = matching
                 .into_iter()
                 .map(|e| {
@@ -2719,6 +2729,34 @@ pub fn lookup_ranked(entries: &[WikiEntry], term: &str, limit: usize) -> LookupR
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn index_titles_sort_like_js_locale_compare() {
+        let mut titles = vec![
+            "Tern",
+            "amarna",
+            "Bramble",
+            "codex NAS",
+            "xi",
+            "XI",
+            "nomos-lite",
+            "nomos",
+        ];
+        titles.sort_by_cached_key(|t| index_title_key(t));
+        assert_eq!(
+            titles,
+            [
+                "amarna",
+                "Bramble",
+                "codex NAS",
+                "nomos",
+                "nomos-lite",
+                "Tern",
+                "xi",
+                "XI"
+            ]
+        );
+    }
 
     #[test]
     fn init_capture_verify_deprecate_now_lint_and_recall_round_trip() {
