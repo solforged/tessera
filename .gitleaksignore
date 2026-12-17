@@ -1,0 +1,3 @@
+# Fake tokens in secret-detection tests, not real credentials.
+c3abc894987acae8c16ec81f45bf6f23a80fbbd4:src/policy.rs:generic-api-key:774
+c3abc894987acae8c16ec81f45bf6f23a80fbbd4:src/wiki_ops.rs:generic-api-key:2758
