@@ -882,9 +882,10 @@ impl DaemonClient {
         for var in [
             "ANTIGRAVITY_AGENT",
             "CLAUDECODE",
+            "HERMES_AGENT",
             "PI_CODING_AGENT_DIR",
             "OMP_PROFILE",
-            "MEMORY_WIKI_DEFAULT_ONLY",
+            "TESSERA_DEFAULT_ONLY",
         ] {
             cmd.env_remove(var);
         }

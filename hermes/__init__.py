@@ -1,4 +1,4 @@
-"""memory-wiki as a Hermes Agent memory provider (backed by Tessera).
+"""Tessera wiki as a Hermes Agent memory provider.
 
 Runs the `wiki` CLI compatibility wrapper (or `tessera` with
 `TESSERA_COMPAT=wiki`): `wiki hook hermes` puts `now.md` and the user profile
@@ -34,7 +34,7 @@ def _executable(path: Path) -> Optional[str]:
 def _wiki_cmd() -> Optional[tuple[list[str], dict[str, str]]]:
     """Resolve the `wiki` shim or `tessera` binary plus required environment."""
     local_bin = Path.home() / ".local" / "bin"
-    base_env = {"MEMORY_WIKI_DEFAULT_ONLY": "1", "GIT_TERMINAL_PROMPT": "0"}
+    base_env = {"TESSERA_DEFAULT_ONLY": "1", "GIT_TERMINAL_PROMPT": "0"}
     wiki = shutil.which("wiki") or _executable(local_bin / "wiki")
     if wiki:
         return [wiki], base_env
@@ -47,7 +47,7 @@ def _wiki_cmd() -> Optional[tuple[list[str], dict[str, str]]]:
 def _run(argv: list[str], stdin: str = "") -> subprocess.CompletedProcess[str]:
     resolved = _wiki_cmd()
     if resolved is None:
-        raise RuntimeError("memory-wiki needs `wiki` or `tessera` on PATH or in ~/.local/bin")
+        raise RuntimeError("tessera needs `wiki` or `tessera` on PATH or in ~/.local/bin")
     cmd, extra_env = resolved
     return subprocess.run(
         [*cmd, *argv],
@@ -97,9 +97,10 @@ def _guard_tool_call(tool_name: str = "", args: Optional[dict[str, Any]] = None,
         return _hook({"event": "pre_tool_call", "tool_name": tool_name, "args": args, "cwd": cwd}) or None
     except Exception as error:
         # A check that cannot run blocks only calls that mention the wiki.
-        if "wiki" not in json.dumps(args):
+        dumped = json.dumps(args)
+        if "wiki" not in dumped and "tessera" not in dumped:
             return None
-        return {"action": "block", "message": f"memory-wiki could not check this call: {error}"}
+        return {"action": "block", "message": f"tessera could not check this call: {error}"}
 
 
 def _flag(name: str, value: Any) -> str:
@@ -170,7 +171,7 @@ def _capture_argv(args: dict[str, Any], actor: str) -> tuple[list[str], str]:
 WIKI_TOOL = {
     "name": "wiki",
     "description": (
-        "Read the user's memory-wiki of names, terms, projects, investigations, sources, recent "
+        "Read the user's wiki of names, terms, projects, investigations, sources, recent "
         "log entries, and now.md. Look a name up here before guessing what it means. Results carry "
         "a status and trust tier; show and now return JSON including `revision` for `if_match`."
     ),
@@ -200,7 +201,7 @@ WIKI_TOOL = {
 WIKI_CAPTURE_TOOL = {
     "name": "wiki_capture",
     "description": (
-        "Record or update an entry in the user's memory-wiki (as a draft), deprecate one, or update "
+        "Record or update an entry in the user's wiki (as a draft), deprecate one, or update "
         'now.md. Look up first and call wiki(op="show") before replacing body, passing its '
         "`revision` as `if_match` when updating to avoid overwriting concurrent edits. On update, "
         "aliases/tags/sources merge unless replace_lists is set. Avoid editing stable entries for "
@@ -260,20 +261,20 @@ WIKI_CAPTURE_TOOL = {
 }
 
 
-class MemoryWikiProvider(MemoryProvider):
+class TesseraProvider(MemoryProvider):
     def __init__(self) -> None:
         self._actor = "hermes/agent"
         self._recalled = 0  # entries the last prefetch injected
 
     @property
     def name(self) -> str:
-        return "memory-wiki"
+        return "tessera"
 
     def is_available(self) -> bool:
         return _wiki_cmd() is not None
 
     def unavailable_reason(self) -> str:
-        return "memory-wiki needs `wiki` or `tessera` on PATH or in ~/.local/bin."
+        return "tessera needs `wiki` or `tessera` on PATH or in ~/.local/bin."
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         pass  # the wiki lives outside hermes_home; each hook call names its session
@@ -292,7 +293,7 @@ class MemoryWikiProvider(MemoryProvider):
         return found.get("context", "")
 
     def recall_status(self) -> Optional[RecallStatus]:
-        return RecallStatus(provider_label="memory-wiki", count=self._recalled) if self._recalled else None
+        return RecallStatus(provider_label="tessera", count=self._recalled) if self._recalled else None
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         return [WIKI_TOOL, WIKI_CAPTURE_TOOL]
@@ -319,5 +320,5 @@ class MemoryWikiProvider(MemoryProvider):
 
 
 def register(ctx) -> None:
-    ctx.register_memory_provider(MemoryWikiProvider())
+    ctx.register_memory_provider(TesseraProvider())
     ctx.register_hook("pre_tool_call", _guard_tool_call)

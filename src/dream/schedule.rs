@@ -12,7 +12,7 @@ use crate::dream::harvest::dream_cache_dir;
 use crate::error::{Result, validation};
 use crate::git_sync::ScheduleStatus;
 
-pub const DREAM_LAUNCH_AGENT_LABEL: &str = "io.sowilo.memory-wiki.dream";
+pub const DREAM_LAUNCH_AGENT_LABEL: &str = "io.sowilo.tessera.dream";
 pub const DREAM_SYSTEMD_UNIT: &str = "tessera-dream";
 pub const DEFAULT_LEAF_INTERVAL: u64 = 3600;
 
@@ -191,9 +191,9 @@ pub fn install_dream_schedule(
              \t</array>\n{sched_xml}\n\
              \t<key>EnvironmentVariables</key><dict>\n\
              \t\t<key>PATH</key><string>{}</string>\n\
-             \t\t<key>MEMORY_WIKI_DEFAULT_ONLY</key><string>1</string>\n\
+             \t\t<key>TESSERA_DEFAULT_ONLY</key><string>1</string>\n\
              \t\t<key>GIT_TERMINAL_PROMPT</key><string>0</string>\n\
-             \t\t<key>MEMORY_WIKI_HOME</key><string>{}</string>\n\
+             \t\t<key>TESSERA_HOME</key><string>{}</string>\n\
              \t</dict>\n\
              \t<key>StandardOutPath</key><string>{}</string>\n\
              \t<key>StandardErrorPath</key><string>{}</string>\n\
@@ -219,9 +219,9 @@ pub fn install_dream_schedule(
             "[Unit]\nDescription=Tessera 3-pillar overnight dream ({})\n\n\
              [Service]\nType=oneshot\n\
              Environment=\"PATH={path_env}\"\n\
-             Environment=MEMORY_WIKI_DEFAULT_ONLY=1\n\
+             Environment=TESSERA_DEFAULT_ONLY=1\n\
              Environment=GIT_TERMINAL_PROMPT=0\n\
-             Environment=MEMORY_WIKI_HOME={}\n\
+             Environment=TESSERA_HOME={}\n\
              ExecStart={} dream run --role {}\n",
             role.as_str(),
             cfg.wiki_root.display(),

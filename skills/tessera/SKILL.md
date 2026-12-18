@@ -1,11 +1,11 @@
 ---
 name: tessera
-description: Look up or record what a name, term, project, current focus, or past investigation means in the user's memory-wiki, and manage tasks, work clock, FSRS-6 spaced-repetition cards, reading sources, and triage. Use before guessing at unfamiliar jargon, when asked to remember something, or when capturing tasks, flashcards, sources, agendas, or clocked work.
+description: Look up or record what a name, term, project, current focus, or past investigation means in the user's Tessera wiki, and manage tasks, work clock, FSRS-6 spaced-repetition cards, reading sources, and triage. Use before guessing at unfamiliar jargon, when asked to remember something, or when capturing tasks, flashcards, sources, agendas, or clocked work.
 ---
 
 # Tessera
 
-Tessera is a single binary managing the user's OKF v0.3 wiki (`~/.local/share/memory-wiki`): Markdown prose (`concepts/`, `entities/`, `projects/`, `investigations/`, `sources/`, `now.md`), tasks (`tasks/*.yaml`), FSRS-6 study cards (`cards/*.yaml`), clocked work sessions (`.tessera/events/<host>.jsonl`), harness hooks, Git sync, encrypted private areas, and 3-pillar overnight dreaming.
+Tessera is a single binary managing the user's OKF v0.3 wiki (`~/.local/share/tessera`): Markdown prose (`concepts/`, `entities/`, `projects/`, `investigations/`, `sources/`, `now.md`), tasks (`tasks/*.yaml`), FSRS-6 study cards (`cards/*.yaml`), clocked work sessions (`.tessera/events/<host>.jsonl`), harness hooks, Git sync, encrypted private areas, and 3-pillar overnight dreaming.
 
 Every subcommand accepts `--json` for structured output. Symlinking `wiki -> tessera` also exposes drop-in `wiki` CLI compatibility.
 

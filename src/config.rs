@@ -1,4 +1,4 @@
-//! Wiki root discovery, `.memory-wiki.yml` / `.memory-wiki.local.yml` loading,
+//! Wiki root discovery, `.tessera.yml` / `.tessera.local.yml` loading,
 //! host slug normalization, area/sync/dream configuration, and hosted-agent guardrails.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,9 +12,8 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::{Result, TesseraError, validation};
 
-pub const CONFIG_FILE: &str = ".memory-wiki.yml";
-pub const LEGACY_CONFIG_FILE: &str = ".llm-wiki.yml";
-pub const LOCAL_CONFIG_FILE: &str = ".memory-wiki.local.yml";
+pub const CONFIG_FILE: &str = ".tessera.yml";
+pub const LOCAL_CONFIG_FILE: &str = ".tessera.local.yml";
 pub const VAULT_DIR: &str = ".vaults";
 pub const NOW_LIMIT: usize = 2000;
 
@@ -132,7 +131,7 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// Loads configuration from environment + `.memory-wiki.yml` + `.memory-wiki.local.yml`.
+    /// Loads configuration from environment + `.tessera.yml` + `.tessera.local.yml`.
     pub fn load(
         wiki_root_override: Option<&Path>,
         cache_dir_override: Option<&Path>,
@@ -149,9 +148,7 @@ impl AppConfig {
     }
 
     pub fn from_paths(wiki_root: PathBuf, cache_dir: PathBuf) -> Result<Self> {
-        let base = read_yaml_mapping(&wiki_root.join(CONFIG_FILE))?
-            .or(read_yaml_mapping(&wiki_root.join(LEGACY_CONFIG_FILE))?)
-            .unwrap_or_default();
+        let base = read_yaml_mapping(&wiki_root.join(CONFIG_FILE))?.unwrap_or_default();
         let local = read_yaml_mapping(&wiki_root.join(LOCAL_CONFIG_FILE))?.unwrap_or_default();
 
         let human = string_field(&local, "human")
@@ -251,7 +248,7 @@ impl AppConfig {
         }
         if self.default_only {
             return Err(TesseraError::Policy(
-                "private areas are disabled in this environment (MEMORY_WIKI_DEFAULT_ONLY)".into(),
+                "private areas are disabled in this environment (TESSERA_DEFAULT_ONLY)".into(),
             ));
         }
         if !self.private_areas.contains(area) {
@@ -280,7 +277,7 @@ impl AppConfig {
         if let Some(actor) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
             return actor.to_owned();
         }
-        if let Ok(actor) = env::var("MEMORY_WIKI_ACTOR") {
+        if let Ok(actor) = env::var("TESSERA_ACTOR") {
             let trimmed = actor.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_owned();
@@ -334,7 +331,7 @@ pub fn default_socket_path() -> Result<PathBuf> {
 }
 
 pub fn default_wiki_root() -> Result<PathBuf> {
-    if let Ok(raw) = env::var("MEMORY_WIKI_HOME") {
+    if let Ok(raw) = env::var("TESSERA_HOME") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
@@ -343,12 +340,12 @@ pub fn default_wiki_root() -> Result<PathBuf> {
     if let Ok(xdg) = env::var("XDG_DATA_HOME") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed).join("memory-wiki"));
+            return Ok(PathBuf::from(trimmed).join("tessera"));
         }
     }
     let base =
         BaseDirs::new().ok_or_else(|| validation("could not determine user data directory"))?;
-    Ok(base.data_local_dir().join("memory-wiki"))
+    Ok(base.data_local_dir().join("tessera"))
 }
 
 pub fn default_cache_dir() -> Result<PathBuf> {
@@ -363,18 +360,9 @@ pub fn default_cache_dir() -> Result<PathBuf> {
     Ok(base.cache_dir().join("tessera"))
 }
 
-/// Shared XDG cache root for `memory-wiki` compatibility (`hooks/`, `sync/`, `dream/`).
-pub fn shared_wiki_cache_dir() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("memory-wiki");
-        }
-    }
-    if let Some(base) = BaseDirs::new() {
-        return base.cache_dir().join("memory-wiki");
-    }
-    PathBuf::from("/tmp/memory-wiki-cache")
+/// Shared XDG cache root (`hooks/`, `sync/`, `dream/`) falling back to `/tmp/tessera-cache`.
+pub fn shared_cache_dir() -> PathBuf {
+    default_cache_dir().unwrap_or_else(|_| PathBuf::from("/tmp/tessera-cache"))
 }
 
 pub fn home_dir() -> PathBuf {
@@ -420,7 +408,7 @@ pub fn is_hosted_agent_env() -> bool {
 }
 
 pub fn detect_default_only() -> bool {
-    if let Ok(flag) = env::var("MEMORY_WIKI_DEFAULT_ONLY") {
+    if let Ok(flag) = env::var("TESSERA_DEFAULT_ONLY") {
         let lower = flag.trim().to_ascii_lowercase();
         if lower == "1" || lower == "true" {
             return true;
@@ -458,7 +446,7 @@ fn current_username() -> String {
 }
 
 fn default_host_raw() -> String {
-    if let Ok(val) = env::var("MEMORY_WIKI_HOST") {
+    if let Ok(val) = env::var("TESSERA_HOST") {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
             return trimmed.to_owned();
@@ -762,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_memory_wiki_config_and_local_overlay() {
+    fn loads_tessera_config_and_local_overlay() {
         let tmp = TempDir::new().unwrap();
         fs::write(
             tmp.path().join(CONFIG_FILE),

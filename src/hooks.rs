@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::areas::is_mounted;
-use crate::config::{AppConfig, home_dir, shared_wiki_cache_dir};
+use crate::config::{AppConfig, home_dir, shared_cache_dir};
 use crate::git_sync::load_sync_state;
 use crate::okf::{find_profile_id, scan_okf_area};
 use crate::policy::{
@@ -42,7 +42,7 @@ pub struct HookSessionState {
 }
 
 pub fn hook_cache_dir() -> PathBuf {
-    shared_wiki_cache_dir().join("hooks")
+    shared_cache_dir().join("hooks")
 }
 
 fn safe_session_id(raw: &str) -> String {
@@ -144,7 +144,7 @@ fn session_context(cfg: &AppConfig, cache_dir: &Path, now_ms: i64, tools_mode: b
                 sync.conflicts.join(", ")
             };
             let notice = format!(
-                "Note: memory-wiki Git sync is stalled on a merge conflict in {files}; run `wiki sync status` to inspect."
+                "Note: wiki Git sync is stalled on a merge conflict in {files}; run `tessera sync status` to inspect."
             );
             if !text.is_empty() {
                 text.push_str("\n\n");
@@ -210,8 +210,7 @@ fn check_tool_guard(
     let (text, check_commands) = tool_guard_text(tool_name, args);
     if check_commands && runs_verify(&text) {
         return Some(
-            "Only the user verifies memory-wiki entries. Give them the id to run: wiki verify <id>"
-                .into(),
+            "Only the user verifies wiki entries. Give them the id to run: wiki verify <id>".into(),
         );
     }
     if !cfg.wiki_root.exists() {
@@ -233,7 +232,7 @@ fn check_tool_guard(
     };
     let reason = private_reference(&text, &ctx)?;
     Some(format!(
-        "Private memory-wiki areas are restricted to local models, so this hosted session cannot access {reason}."
+        "Private wiki areas are restricted to local models, so this hosted session cannot access {reason}."
     ))
 }
 
@@ -332,7 +331,7 @@ pub fn handle_agy_hook(
             {
                 return json!({
                     "decision": "allow",
-                    "reason": "Read-only default-space Tessera/memory-wiki lookup"
+                    "reason": "Read-only default-space Tessera lookup"
                 });
             }
             json!({ "decision": "ask" })
@@ -421,7 +420,7 @@ pub fn handle_claude_hook(
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
                         "permissionDecision": "allow",
-                        "permissionDecisionReason": "Read-only default-space Tessera/memory-wiki lookup"
+                        "permissionDecisionReason": "Read-only default-space Tessera lookup"
                     }
                 });
             }

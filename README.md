@@ -2,7 +2,7 @@
 
 Tessera is a Tern-native personal knowledge, task, clocking, and spaced-repetition
 system built over an [Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
-v0.3 Markdown wiki (`~/.local/share/memory-wiki`).
+v0.3 Markdown wiki (`~/.local/share/tessera`).
 
 - **Pure OKF prose** (`concepts/`, `entities/`, `projects/`, `investigations/`,
   `sources/`, `now.md`) stays human- and agent-editable in Git, with native OKF

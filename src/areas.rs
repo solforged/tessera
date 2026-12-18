@@ -23,7 +23,7 @@ use crate::wiki_ops::render_indexes;
 
 const IGNORED: &str = "/.fseventsd/\n/.Spotlight-V100/\n/.TemporaryItems/\n/.Trashes/\n.DS_Store\n";
 const GITATTRIBUTES: &str = "log.md merge=union\n";
-const SYNC_STATE_REL: &str = ".git/memory-wiki-sync.json";
+const SYNC_STATE_REL: &str = ".git/tessera-sync.json";
 const PROPFIND_BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/><d:getlastmodified/></d:prop></d:propfind>";
 
 static BUNDLE_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -218,7 +218,7 @@ fn create_vault_backing(area: &AreaConfig, secret: &str) -> Result<()> {
             fs::create_dir_all(parent)?;
         }
         let img = area.image.to_string_lossy().to_string();
-        let vol = format!("memory-wiki-{}", area.name);
+        let vol = format!("tessera-{}", area.name);
         run_with_stdin(
             "hdiutil",
             &[
@@ -255,7 +255,7 @@ fn create_vault_backing(area: &AreaConfig, secret: &str) -> Result<()> {
 pub fn unlock_area(cfg: &AppConfig, name: &str) -> Result<bool> {
     if cfg.default_only {
         return Err(TesseraError::Policy(
-            "private areas are disabled in this environment (MEMORY_WIKI_DEFAULT_ONLY)".into(),
+            "private areas are disabled in this environment (TESSERA_DEFAULT_ONLY)".into(),
         ));
     }
     let area = need_area(cfg, name)?;
@@ -305,7 +305,7 @@ pub fn lock_area(cfg: &AppConfig, name: &str, force: bool) -> Result<bool> {
 pub fn create_area(cfg: &AppConfig, name: &str) -> Result<()> {
     if cfg.default_only {
         return Err(TesseraError::Policy(
-            "private areas are disabled in this environment (MEMORY_WIKI_DEFAULT_ONLY)".into(),
+            "private areas are disabled in this environment (TESSERA_DEFAULT_ONLY)".into(),
         ));
     }
     let area = need_area(cfg, name)?;
@@ -415,7 +415,7 @@ pub fn age_decrypt_to_file(
     work_dir: &Path,
 ) -> Result<()> {
     let id_file = work_dir.join(format!(
-        ".memory-wiki-id-{}-{}",
+        ".tessera-id-{}-{}",
         std::process::id(),
         ulid::Ulid::generate()
     ));
@@ -499,14 +499,14 @@ impl SyncRemote {
             .map(str::to_owned)
             .or_else(|| area.sync.remote.clone())
             .or_else(|| {
-                std::env::var("MEMORY_WIKI_SYNC_REMOTE")
+                std::env::var("TESSERA_SYNC_REMOTE")
                     .ok()
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
             })
             .ok_or_else(|| {
                 validation(
-                    "no sync remote configured; set sync.remote in .memory-wiki.local.yml (or pass --remote)",
+                    "no sync remote configured; set sync.remote in .tessera.local.yml (or pass --remote)",
                 )
             })?;
         if spec.starts_with("http://") || spec.starts_with("https://") {
@@ -802,7 +802,7 @@ pub fn sync_area(
 ) -> Result<AreaSyncReceipt> {
     if cfg.default_only {
         return Err(TesseraError::Policy(
-            "private areas are disabled in this environment (MEMORY_WIKI_DEFAULT_ONLY)".into(),
+            "private areas are disabled in this environment (TESSERA_DEFAULT_ONLY)".into(),
         ));
     }
     let area = need_area(cfg, name)?;
@@ -885,7 +885,7 @@ pub fn sync_area(
 
             let secret = need_identity()?;
             let tmp_bundle = dir.join(".git").join(format!(
-                "memory-wiki-import-{}-{}.bundle",
+                "tessera-import-{}-{}.bundle",
                 entry.host,
                 std::process::id()
             ));
@@ -1008,7 +1008,7 @@ pub fn sync_area(
     {
         let tmp_out = dir
             .join(".git")
-            .join(format!("memory-wiki-export-{}.bundle", std::process::id()));
+            .join(format!("tessera-export-{}.bundle", std::process::id()));
         let bundle_res = (|| -> Result<Vec<u8>> {
             git_ok(
                 &dir,
@@ -1054,7 +1054,7 @@ pub fn restore_area(
 ) -> Result<AreaRestoreReceipt> {
     if cfg.default_only {
         return Err(TesseraError::Policy(
-            "private areas are disabled in this environment (MEMORY_WIKI_DEFAULT_ONLY)".into(),
+            "private areas are disabled in this environment (TESSERA_DEFAULT_ONLY)".into(),
         ));
     }
     let area = need_area(cfg, name)?;

@@ -13,12 +13,12 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{AppConfig, expand_tilde, shared_wiki_cache_dir};
+use crate::config::{AppConfig, expand_tilde, shared_cache_dir};
 use crate::error::Result;
 use crate::hooks::{hook_cache_dir, load_hook_session};
 use crate::policy::{PrivateGuardCtx, private_reference, scrub_secrets};
 
-pub const DREAM_MARKER: &str = "<!-- memory-wiki-dream -->";
+pub const DREAM_MARKER: &str = "<!-- tessera-dream -->";
 pub const DEFAULT_LOOKBACK_DAYS: f64 = 7.0;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_USER_CHARS: usize = 1200;
@@ -26,7 +26,7 @@ const MAX_ASSISTANT_CHARS: usize = 1500;
 const MAX_CODE_BLOCK_CHARS: usize = 500;
 const MAX_RUN_HISTORY: usize = 20;
 
-const TAINT_TYPES: &[&str] = &["memory-private", "memory-wiki.private", "llm-wiki.private"];
+const TAINT_TYPES: &[&str] = &["memory-private", "tessera.private"];
 
 static TRIVIAL_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(ok|okay|k|yes|y|no|n|yep|nope|thanks|thank you|thx|ty|cool|nice|sure|got it|sounds good|lgtm|continue|go ahead|do it)[.!?]*$")
@@ -47,7 +47,7 @@ static CLAUDE_STRIP_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub fn dream_cache_dir() -> PathBuf {
-    shared_wiki_cache_dir().join("dream")
+    shared_cache_dir().join("dream")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

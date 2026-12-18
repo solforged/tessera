@@ -86,7 +86,7 @@ fn git_with_stdin(root: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Resu
     cmd.arg("-C")
         .arg(root)
         .args(args)
-        .env("MEMORY_WIKI_DEFAULT_ONLY", "1")
+        .env("TESSERA_DEFAULT_ONLY", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -199,7 +199,7 @@ fn push_orphan_json<T: Serialize>(
         .to_owned();
     let commit_out = git_cmd_unsigned(root)
         .args(["commit-tree", &tree_sha, "-m", message])
-        .env("MEMORY_WIKI_DEFAULT_ONLY", "1")
+        .env("TESSERA_DEFAULT_ONLY", "1")
         .output()?;
     if !commit_out.status.success() {
         return Err(TesseraError::Git(

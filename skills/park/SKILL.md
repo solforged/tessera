@@ -1,11 +1,11 @@
 ---
 name: park
-description: "Checkpoints durable session findings, open PRs or issues, blockers, and next steps into Tessera's memory-wiki as a draft Project or Investigation entry (plus optional proposed follow-up tasks). Use when pausing, handing off, or parking a long session."
+description: "Checkpoints durable session findings, open PRs or issues, blockers, and next steps into the user's Tessera wiki as a draft Project or Investigation entry (plus optional proposed follow-up tasks). Use when pausing, handing off, or parking a long session."
 ---
 
 # Park session state
 
-Save durable session state to Tessera (`~/.local/share/memory-wiki`) before pausing, handing off, or compacting a long session.
+Save durable session state to Tessera (`~/.local/share/tessera`) before pausing, handing off, or compacting a long session.
 
 ## Steps
 

@@ -511,7 +511,7 @@ pub fn invoke_omp(model: &str, thinking: Option<&str>, system: &str, user: &str)
     if let Some(th) = thinking {
         cmd.args(["--thinking", th]);
     }
-    cmd.env("MEMORY_WIKI_DEFAULT_ONLY", "1")
+    cmd.env("TESSERA_DEFAULT_ONLY", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

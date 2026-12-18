@@ -1,4 +1,4 @@
-// omp extension backed directly by the Rust `tessera` binary (zero Node memory-wiki deps).
+// omp extension backed directly by the Rust `tessera` binary.
 // Provides `wiki`, `wiki_capture`, and `tessera` tools, `/wiki` and `/tessera` commands,
 // session-start `now.md` context injection, deduplicated lexical recall, and strict
 // local-model taint protection for private areas.
@@ -8,9 +8,9 @@ import { type RecallEntry, renderRecall } from "./recall.ts";
 
 type Model = ExtensionContext["model"];
 
-const RECALL = "memory-wiki.recall";
-const NOTE = "memory-wiki.note";
-const TAINT = "memory-wiki.private";
+const RECALL = "tessera.recall";
+const NOTE = "tessera.note";
+const TAINT = "tessera.private";
 const ROLES = [
   "default",
   "smol",
@@ -57,7 +57,7 @@ function isLocalModel(model: Model): boolean {
 
 function runTessera(args: string[], opts: { stdin?: string; defaultOnly?: boolean } = {}): string {
   const env = { ...process.env };
-  if (opts.defaultOnly) env.MEMORY_WIKI_DEFAULT_ONLY = "1";
+  if (opts.defaultOnly) env.TESSERA_DEFAULT_ONLY = "1";
   const res = spawnSync("tessera", args, {
     encoding: "utf8",
     input: opts.stdin,
@@ -124,10 +124,10 @@ export default function tesseraExtension(pi: ExtensionAPI) {
     tainted = false;
     recalled.clear();
     for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type === "custom" && (entry.customType === TAINT || entry.customType === "llm-wiki.private")) {
+      if (entry.type === "custom" && entry.customType === TAINT) {
         tainted = (entry.data as { tainted?: boolean } | undefined)?.tainted === true;
       }
-      if (entry.type === "custom_message" && (entry.customType === RECALL || entry.customType === "llm-wiki.recall")) {
+      if (entry.type === "custom_message" && entry.customType === RECALL) {
         const details = entry.details as { ids?: string[]; revisions?: string[] } | undefined;
         details?.ids?.forEach((id, i) => recalled.set(id, details.revisions?.[i] ?? ""));
       }
@@ -169,7 +169,7 @@ export default function tesseraExtension(pi: ExtensionAPI) {
         nowText = [
           ...pages.map(
             (p) =>
-              `Current context from the user's memory-wiki (${p.ref}), in their words. Live evidence and the user's instructions take precedence:\n\n${p.text}`,
+              `Current context from the user's wiki (${p.ref}), in their words. Live evidence and the user's instructions take precedence:\n\n${p.text}`,
           ),
           "Use the `wiki` tool to look up/read entries, `wiki_capture` to record durable knowledge drafts, and `tessera` for tasks, cards, sources, and agenda (pass `proposed: true` for unsolicited suggestions).",
         ].join("\n\n");
@@ -273,7 +273,7 @@ export default function tesseraExtension(pi: ExtensionAPI) {
     name: "wiki",
     label: "Wiki",
     description:
-      "Read the user's OKF memory-wiki (lookup, search, show, list, recent, now). `show` includes linked open tasks, linked card count, and backlinks.",
+      "Read the user's OKF wiki (lookup, search, show, list, recent, now). `show` includes linked open tasks, linked card count, and backlinks.",
     parameters: z.object({
       op: z.enum(["lookup", "search", "show", "list", "recent", "now"]),
       query: z.string().optional(),

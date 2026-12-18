@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::config::is_loopback_url;
+use crate::config::{LOCAL_CONFIG_FILE, is_loopback_url};
 
 /// Credential, token, private key, and 1Password secret URI patterns never written to the default space.
 static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -408,8 +408,8 @@ fn root_spellings(root: &Path, home: &Path, cwd: &str) -> Vec<String> {
     let home_str = home.to_string_lossy().to_string();
     let mut forms = BTreeSet::from([
         root_str.clone(),
-        "$MEMORY_WIKI_HOME".into(),
-        "${MEMORY_WIKI_HOME}".into(),
+        "$TESSERA_HOME".into(),
+        "${TESSERA_HOME}".into(),
     ]);
     if let Some(rest) = root_str.strip_prefix(&format!("{home_str}/")) {
         for prefix in ["~", "$HOME", "${HOME}"] {
@@ -417,7 +417,7 @@ fn root_spellings(root: &Path, home: &Path, cwd: &str) -> Vec<String> {
         }
     }
     if let (Some(parent), Some(base)) = (root.parent(), root.file_name().and_then(|s| s.to_str()))
-        && (base == "memory-wiki" || base == "llm-wiki")
+        && base == "tessera"
         && parent.to_string_lossy().ends_with("/share")
     {
         forms.insert(format!("$XDG_DATA_HOME/{base}"));
@@ -480,7 +480,7 @@ fn has_glob_meta(s: &str) -> bool {
 fn protected_reason(first: &str) -> String {
     if first == ".vaults" {
         "the encrypted vaults directory".into()
-    } else if first == ".memory-wiki.local.yml" {
+    } else if first == LOCAL_CONFIG_FILE {
         "the local sync settings file".into()
     } else {
         format!("a path into the {first} area")
@@ -488,11 +488,11 @@ fn protected_reason(first: &str) -> String {
 }
 
 /// Returns a human-readable reason if `text` references private wiki content,
-/// encrypted vaults, `.memory-wiki.local.yml`, or private CLI invocations.
+/// encrypted vaults, `.tessera.local.yml`, or private CLI invocations.
 pub fn private_reference(text: &str, ctx: &PrivateGuardCtx<'_>) -> Option<String> {
     let mut protected_roots: BTreeSet<String> = ctx.areas.clone();
     protected_roots.insert(".vaults".into());
-    protected_roots.insert(".memory-wiki.local.yml".into());
+    protected_roots.insert(LOCAL_CONFIG_FILE.into());
 
     let root_str = ctx.root.to_string_lossy();
     let inside = ctx.cwd == root_str || ctx.cwd.starts_with(&format!("{root_str}/"));
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn guards_private_paths_and_invocations() {
-        let root = Path::new("/home/admin/.local/share/memory-wiki");
+        let root = Path::new("/home/admin/.local/share/tessera");
         let home = Path::new("/home/admin");
         let areas = BTreeSet::from(["personal".to_owned(), "work".to_owned()]);
         let ctx = PrivateGuardCtx {
@@ -815,12 +815,12 @@ mod tests {
             home,
             check_commands: true,
         };
-        assert!(private_reference("cat ~/.local/share/memory-wiki/personal/a.md", &ctx).is_some());
-        assert!(private_reference("cat $MEMORY_WIKI_HOME/.vaults/x", &ctx).is_some());
+        assert!(private_reference("cat ~/.local/share/tessera/personal/a.md", &ctx).is_some());
+        assert!(private_reference("cat $TESSERA_HOME/.vaults/x", &ctx).is_some());
         assert!(private_reference("tessera --area personal status", &ctx).is_some());
         assert!(private_reference("wiki area unlock personal", &ctx).is_some());
         assert!(
-            private_reference("cat ~/.local/share/memory-wiki/projects/tessera.md", &ctx).is_none()
+            private_reference("cat ~/.local/share/tessera/projects/tessera.md", &ctx).is_none()
         );
     }
 }

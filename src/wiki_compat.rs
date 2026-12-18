@@ -39,7 +39,7 @@ use crate::wiki_ops::{
 #[command(
     name = "wiki",
     version,
-    about = "OKF v0.3 memory-wiki CLI (powered by Tessera)"
+    about = "OKF v0.3 wiki CLI (powered by Tessera)"
 )]
 struct WikiCli {
     #[arg(long = "area", global = true)]
@@ -253,8 +253,7 @@ pub fn resolve_open_areas(cfg: &AppConfig, requested: &[String]) -> Result<Vec<S
         } else {
             if cfg.default_only {
                 return Err(TesseraError::Policy(
-                    "private areas are disabled in this environment (MEMORY_WIKI_DEFAULT_ONLY)"
-                        .into(),
+                    "private areas are disabled in this environment (TESSERA_DEFAULT_ONLY)".into(),
                 ));
             }
             if !cfg.private_areas.contains(&item) {
@@ -871,9 +870,8 @@ pub fn run_wiki_compat() -> Result<i32> {
             if id.trim().is_empty() {
                 return Err(validation("deprecate needs an entry id"));
             }
-            let human_confirmed = std::env::var("MEMORY_WIKI_HUMAN_CONFIRMED").as_deref()
-                == Ok("1")
-                && !is_agent_env();
+            let human_confirmed =
+                std::env::var("TESSERA_HUMAN_CONFIRMED").as_deref() == Ok("1") && !is_agent_env();
             let actor = by
                 .as_deref()
                 .map(str::trim)
@@ -922,8 +920,7 @@ pub fn run_wiki_compat() -> Result<i32> {
                 return Err(validation("verify needs an entry id"));
             }
             let area = cli.areas.first().map(String::as_str).unwrap_or("default");
-            let confirmed =
-                yes || std::env::var("MEMORY_WIKI_HUMAN_CONFIRMED").as_deref() == Ok("1");
+            let confirmed = yes || std::env::var("TESSERA_HUMAN_CONFIRMED").as_deref() == Ok("1");
             if !confirmed {
                 if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                     return Err(TesseraError::Policy(

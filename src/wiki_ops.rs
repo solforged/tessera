@@ -26,11 +26,10 @@ use crate::policy::{PrivateGuardCtx, contains_secret, private_reference};
 
 pub const NOW_FILE: &str = "now.md";
 pub const ALIASES_KEY: &str = "x-memory-wiki-aliases";
-pub const LEGACY_ALIASES_KEY: &str = "x-llm-wiki-aliases";
 
-pub const ROOT_INDEX: &str = "---\nokf_version: \"0.3\"\ntitle: memory-wiki\ndescription: Personal knowledge base for agents and their human. Look names, projects and jargon up here before guessing.\n---\n";
+pub const ROOT_INDEX: &str = "---\nokf_version: \"0.3\"\ntitle: wiki\ndescription: Personal knowledge base for agents and their human. Look names, projects and jargon up here before guessing.\n---\n";
 
-const DEFAULT_AGENTS_MD: &str = "# Memory Wiki\n\nThis repository holds an OKF v0.3 personal knowledge base managed by Tessera.\nUse `tessera` or `wiki` CLI commands to read, capture, lint, and sync entries.\n";
+const DEFAULT_AGENTS_MD: &str = "# Wiki\n\nThis repository holds an OKF v0.3 personal knowledge base managed by Tessera.\nUse `tessera` or `wiki` CLI commands to read, capture, lint, and sync entries.\n";
 
 const NON_CONCEPT_PAGES: &[&str] = &[
     "AGENTS.md",
@@ -661,7 +660,7 @@ pub fn init_wiki(root: &Path, human: &str, commit_git: bool) -> Result<()> {
     let date = calendar::local_today();
     let settings = format!(
         concat!(
-            "# memory-wiki settings. Dot-files are outside the OKF bundle.\n\n",
+            "# Tessera settings. Dot-files are outside the OKF bundle.\n\n",
             "# Who verify records as the reviewer.\n",
             "human: {human}\n\n",
             "# Private areas: encrypted vaults mounted at <root>/<name> while unlocked.\n",
@@ -670,12 +669,12 @@ pub fn init_wiki(root: &Path, human: &str, commit_git: bool) -> Result<()> {
             "    image: {vault_dir}/personal.sparsebundle\n",
             "    vault: {vault_dir}/personal.gocryptfs\n",
             "    size: 2g\n",
-            "    passphrase: [op, read, \"op://Private/llm-wiki personal/password\"]\n",
+            "    passphrase: [op, read, \"op://Private/tessera personal/password\"]\n",
             "  work:\n",
             "    image: {vault_dir}/work.sparsebundle\n",
             "    vault: {vault_dir}/work.gocryptfs\n",
             "    size: 2g\n",
-            "    passphrase: [op, read, \"op://Private/llm-wiki work/password\"]\n",
+            "    passphrase: [op, read, \"op://Private/tessera work/password\"]\n",
         ),
         human = human,
         vault_dir = VAULT_DIR,
@@ -1263,7 +1262,6 @@ pub fn capture(cfg: &AppConfig, req: CaptureRequest, commit_git: bool) -> Result
         }
         if let Some(aliases) = &final_aliases {
             pairs.push((ALIASES_KEY, FmValue::FlowList(aliases.clone())));
-            pairs.push((LEGACY_ALIASES_KEY, FmValue::Delete));
         }
         pairs.push(("status", FmValue::Plain("draft".into())));
         pairs.push((
@@ -2603,7 +2601,7 @@ pub fn format_now_context(pages: &[NowPage], tools_mode: bool, profile: Option<&
     let mut lines = Vec::new();
     for p in pages {
         lines.push(format!(
-            "Current context from the user's memory-wiki ({}), in their words. Live evidence and the user's instructions take precedence:",
+            "Current context from the user's wiki ({}), in their words. Live evidence and the user's instructions take precedence:",
             p.ref_path
         ));
         lines.push(String::new());
@@ -2620,19 +2618,19 @@ pub fn format_now_context(pages: &[NowPage], tools_mode: bool, profile: Option<&
     if let Some(id) = profile {
         if tools_mode {
             lines.push(format!(
-                "The user's profile is the memory-wiki entry `{id}`: read it with the `wiki` tool (`op: \"show\"`) when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki_capture`."
+                "The user's profile is the wiki entry `{id}`: read it with the `wiki` tool (`op: \"show\"`) when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki_capture`."
             ));
         } else {
             lines.push(format!(
-                "The user's profile is the memory-wiki entry `{id}`: read it with `wiki show {id}` when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki capture --id {id}`."
+                "The user's profile is the wiki entry `{id}`: read it with `wiki show {id}` when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki capture --id {id}`."
             ));
         }
     }
     if tools_mode {
-        lines.push("More of the memory-wiki is available on demand via the `wiki` tool (`lookup`, `search`, `show`, `recent`).".into());
+        lines.push("More of the wiki is available on demand via the `wiki` tool (`lookup`, `search`, `show`, `recent`).".into());
         lines.push("When the user asks to remember something, corrects a fact, or introduces a durable term, host, tool, or project, record or update it with `wiki_capture` (or `op: \"now\"`) without asking first — check `show` before replacing a body, and fold narrow details into the owning entry instead of minting new files.".into());
     } else {
-        lines.push("More of the memory-wiki is available on demand via `wiki lookup <name>`, `wiki search <words>`, `wiki show <id>`, and `wiki recent`.".into());
+        lines.push("More of the wiki is available on demand via `wiki lookup <name>`, `wiki search <words>`, `wiki show <id>`, and `wiki recent`.".into());
         lines.push("When the user asks to remember something, corrects a fact, or introduces a durable term, host, tool, or project, record or update it with `wiki capture` or `wiki now --set` without asking first — check `wiki show` before replacing a body, and fold narrow details into the owning entry instead of minting new files.".into());
     }
     lines.join("\n").trim().to_owned()

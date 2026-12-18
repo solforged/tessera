@@ -1,11 +1,11 @@
 ---
 name: wiki-sync
-description: "Refreshes Tessera memory-wiki now.md and active Project entries from recent sessions, git history, and pull requests. Use when synchronizing the wiki with recent live work."
+description: "Refreshes Tessera wiki now.md and active Project entries from recent sessions, git history, and pull requests. Use when synchronizing the wiki with recent live work."
 ---
 
-# Sync memory-wiki
+# Sync wiki
 
-Refresh `now.md` and active `Project` entries in Tessera (`~/.local/share/memory-wiki`) from recent live evidence (default window: `24h`).
+Refresh `now.md` and active `Project` entries in Tessera (`~/.local/share/tessera`) from recent live evidence (default window: `24h`).
 
 ## Steps
 

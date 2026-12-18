@@ -11,25 +11,22 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar;
-use crate::config::{AppConfig, home_dir, shared_wiki_cache_dir};
+use crate::config::{AppConfig, home_dir, shared_cache_dir};
 use crate::error::{Result, TesseraError, validation};
 use crate::lock::{WriteLock, git_cmd_unsigned};
 use crate::wiki_ops::render_indexes;
 
-pub const SYNC_LAUNCH_AGENT_LABEL: &str = "io.sowilo.memory-wiki.sync";
+pub const SYNC_LAUNCH_AGENT_LABEL: &str = "io.sowilo.tessera.sync";
 pub const SYNC_SYSTEMD_UNIT: &str = "tessera-sync";
-const MANAGED_LAUNCH_AGENT_LABELS: &[&str] =
-    &[SYNC_LAUNCH_AGENT_LABEL, "dev.mise.memory-wiki-sync"];
-const MANAGED_SYSTEMD_TIMERS: &[&str] = &[
-    "tessera-sync.timer",
-    "dev.mise.memory-wiki-sync-timer.timer",
-];
+const MANAGED_LAUNCH_AGENT_LABELS: &[&str] = &[SYNC_LAUNCH_AGENT_LABEL, "dev.mise.tessera-sync"];
+const MANAGED_SYSTEMD_TIMERS: &[&str] =
+    &["tessera-sync.timer", "dev.mise.tessera-sync-timer.timer"];
 pub const DEFAULT_SYNC_INTERVAL: u64 = 600;
 pub const DEFAULT_SYNC_THROTTLE: u64 = 15;
 const MAX_PUSH_RETRY_ATTEMPTS: usize = 3;
 
 pub fn sync_cache_dir() -> PathBuf {
-    shared_wiki_cache_dir().join("sync")
+    shared_cache_dir().join("sync")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -207,7 +204,7 @@ fn git_run(dir: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("MEMORY_WIKI_DEFAULT_ONLY", "1")
+        .env("TESSERA_DEFAULT_ONLY", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
 }
@@ -926,9 +923,9 @@ pub fn install_sync_schedule(
              \t<key>StartInterval</key><integer>{interval_secs}</integer>\n\
              \t<key>ThrottleInterval</key><integer>{DEFAULT_SYNC_THROTTLE}</integer>\n\
              \t<key>EnvironmentVariables</key><dict>\n\
-             \t\t<key>MEMORY_WIKI_DEFAULT_ONLY</key><string>1</string>\n\
+             \t\t<key>TESSERA_DEFAULT_ONLY</key><string>1</string>\n\
              \t\t<key>GIT_TERMINAL_PROMPT</key><string>0</string>\n\
-             \t\t<key>MEMORY_WIKI_HOME</key><string>{}</string>\n\
+             \t\t<key>TESSERA_HOME</key><string>{}</string>\n\
              \t</dict>\n\
              \t<key>StandardOutPath</key><string>{}</string>\n\
              \t<key>StandardErrorPath</key><string>{}</string>\n\
@@ -955,9 +952,9 @@ pub fn install_sync_schedule(
         let service = format!(
             "[Unit]\nDescription=Tessera default-space Git sync\n\n\
              [Service]\nType=oneshot\n\
-             Environment=MEMORY_WIKI_DEFAULT_ONLY=1\n\
+             Environment=TESSERA_DEFAULT_ONLY=1\n\
              Environment=GIT_TERMINAL_PROMPT=0\n\
-             Environment=MEMORY_WIKI_HOME={}\n\
+             Environment=TESSERA_HOME={}\n\
              ExecStart={} sync run{remote_flag}\n",
             cfg.wiki_root.display(),
             bin.display(),
@@ -1148,21 +1145,21 @@ mod tests {
         assert_eq!(absent.label, "tessera-sync.timer");
         assert!(!absent.installed && !absent.loaded);
 
-        fs::write(tmp.path().join("dev.mise.memory-wiki-sync-timer.timer"), "").unwrap();
+        fs::write(tmp.path().join("dev.mise.tessera-sync-timer.timer"), "").unwrap();
         let nomos =
             sync_schedule_status_with(tmp.path(), "systemd", MANAGED_SYSTEMD_TIMERS, "", |u| {
-                u == "dev.mise.memory-wiki-sync-timer.timer"
+                u == "dev.mise.tessera-sync-timer.timer"
             });
-        assert_eq!(nomos.label, "dev.mise.memory-wiki-sync-timer.timer");
+        assert_eq!(nomos.label, "dev.mise.tessera-sync-timer.timer");
         assert!(nomos.installed && nomos.loaded);
 
         // An unloaded tessera timer does not shadow an active nomos timer.
         fs::write(tmp.path().join("tessera-sync.timer"), "").unwrap();
         let preferred =
             sync_schedule_status_with(tmp.path(), "systemd", MANAGED_SYSTEMD_TIMERS, "", |u| {
-                u == "dev.mise.memory-wiki-sync-timer.timer"
+                u == "dev.mise.tessera-sync-timer.timer"
             });
-        assert_eq!(preferred.label, "dev.mise.memory-wiki-sync-timer.timer");
+        assert_eq!(preferred.label, "dev.mise.tessera-sync-timer.timer");
         assert!(preferred.loaded);
     }
 

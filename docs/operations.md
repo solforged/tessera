@@ -1,7 +1,7 @@
 # Tessera Operations and Maintenance
 
 Practical reference for running, troubleshooting, and evolving Tessera
-(and its `memory-wiki` compatibility layer) across a `nomos`-managed
+(and its `wiki` CLI compatibility shim) across a `nomos`-managed
 fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 [design.md](design.md).
 
@@ -19,23 +19,23 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
                        ~/.local/bin/wiki (sets TESSERA_COMPAT=wiki)
                                               │
                                               ▼
-                       ~/.local/bin/tessera (or mise-installed v2)
+                       `tessera` (mise-installed v3, or `~/.local/bin/tessera`)
                           │                                 │
              reads/writes │ (.wiki-write.lock)              │ rebuildable cache
                           ▼                                 ▼
-             ~/.local/share/memory-wiki/       $XDG_CACHE_HOME/tessera/
-               ├─ concepts/, entities/,          └─ index-<area>.db (SQLite WAL/FTS5)
-               │  projects/, investigations/,  $XDG_CACHE_HOME/memory-wiki/
-               │  sources/ (*.md, OKF v0.3)      ├─ sync/state.json
-               ├─ index.md, log.md               ├─ dream/state.json
-               ├─ now.md (<= 2 KB)               └─ hooks/<session>.json
+             ~/.local/share/tessera/           $XDG_CACHE_HOME/tessera/
+               ├─ concepts/, entities/,          ├─ index-<area>.db (SQLite WAL/FTS5)
+               │  projects/, investigations/,    ├─ sync/state.json
+               │  sources/ (*.md, OKF v0.3)      ├─ dream/state.json
+               ├─ index.md, log.md               └─ hooks/<session>.json
+               ├─ now.md (<= 2 KB)
                ├─ tasks/*.yaml, cards/*.yaml
                ├─ .tessera/events/<host>.jsonl
                └─ personal/, work/ (gitignored, encrypted)
                           │
    every 10m via nomos    │ (plus detached `wiki sync` after Hermes writes)
-   nomos-wiki-job sync    ▼
-             Git remote `origin` (default: private GitHub repo)
+   nomos-tessera-job sync ▼
+             Git remote `origin` (private Forgejo or GitHub repo)
 ```
 
 ### Core invariants
@@ -49,10 +49,9 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
   so unattended writes never spoof human signatures or stall on an SSH
   prompt.
 - **Default-space isolation:** hosted agents (`ANTIGRAVITY_AGENT`,
-  hosted `CLAUDECODE`, `HERMES_AGENT`) and `MEMORY_WIKI_DEFAULT_ONLY=1`
+  hosted `CLAUDECODE`, `HERMES_AGENT`) and `TESSERA_DEFAULT_ONLY=1`
   cannot access private areas (`personal/`, `work/`) or run `verify`.
-- **Disposable caches:** deleting `~/.cache/tessera/` or
-  `~/.cache/memory-wiki/hooks/` loses no durable data.
+- **Disposable cache:** deleting `~/.cache/tessera/` loses no durable data.
 
 ## Where things live
 
@@ -67,10 +66,10 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 | `src/git_sync.rs` | `sync` fetch/merge/auto-resolve/push loop, schedule detection, `state.json` |
 | `src/hooks.rs` | Zero-daemon hooks for `agy`, `claude`, and `hermes` |
 | `src/policy.rs` | Secret detection/scrubbing, private-area path guards, safe read-only command allowlist |
-| `src/config.rs` | Root resolution, `.memory-wiki*.yml` overlay, actor inference, agent-env detection |
+| `src/config.rs` | Root resolution, `.tessera*.yml` overlay, actor inference, agent-env detection |
 | `src/daemon.rs` | Auto-started local Unix-socket JSON-RPC daemon, file watcher, 5 s event-log flush |
 | `src/dream/` | 3-pillar overnight synthesis (currently unscheduled by default) |
-| `hermes/` | Hermes Agent `memory-wiki` memory provider plugin (`__init__.py`, `plugin.yaml`) |
+| `hermes/` | Hermes Agent `tessera` memory provider plugin (`__init__.py`, `plugin.yaml`) |
 | `omp/` | `omp` extension (`extension.ts`, `recall.ts`) |
 | `tern/` | Thin Tern Luau plugin (`plugin.toml`, `host.luau`, `window.luau`) |
 | `skills/` | Shared agent skills (`tessera`, `park`, `wiki-sync`) |
@@ -78,16 +77,18 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 
 ### Fleet wiring (`nomos`)
 
-- `modules/apps/memory-wiki/mise.agents.toml` — installs `tessera` (once
-  pinned to major `2`), clones `solforged/tessera` to
-  `~/.local/share/nomos/tessera`, installs the `wiki` / `nomos-wiki-job`
-  / `nomos-wiki-link` scripts, merges `agy`/`claude` hooks, and registers
-  the 10-minute sync schedule (`dev.mise.memory-wiki-sync-timer.timer` on
-  Linux, `dev.mise.memory-wiki-sync` LaunchAgent on macOS).
-- `bin/nomos-wiki-link` — links `skills/*`, `omp/extension.ts`, `tern/`,
-  and `hermes/` from `~/.local/share/nomos/tessera` (falling back to
-  `~/src/tessera` without `--check` if the bootstrap clone lacks
-  `skills/`), and retires legacy `memory-wiki` links.
+- `modules/apps/tessera/mise.agents.toml` — installs `tessera` (pinned
+  to major `3`), clones `solforged/tessera` to
+  `~/.local/share/nomos/tessera`, installs the `wiki` /
+  `nomos-tessera-job` / `nomos-tessera-link` scripts, merges
+  `agy`/`claude` hooks, and registers the 10-minute sync schedule
+  (`dev.mise.tessera-sync-timer.timer` on Linux, `dev.mise.tessera-sync`
+  LaunchAgent on macOS).
+- `bin/nomos-tessera-link` — links `skills/*`, `omp/extension.ts`,
+  `tern/`, and `hermes/` from `~/.local/share/nomos/tessera` (falling
+  back to `~/src/tessera` without `--check` if the bootstrap clone lacks
+  `skills/`), retires legacy `memory-wiki` links, and moves an unmigrated
+  `~/.local/share/memory-wiki` checkout to `~/.local/share/tessera`.
 - `modules/ai/hermes-agent/` and `config/agents/hermes-agent/config.yaml`
   — opt-in Hermes module enabled per host in `.config/mise/miserc.toml`.
 - `config/git/pre-push` — runs `gitleaks` on all pushes and requires SSH
@@ -97,10 +98,9 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 
 ### Runtime paths on a host
 
-- Wiki repo: `~/.local/share/memory-wiki` (override with
-  `MEMORY_WIKI_HOME`).
-- Optional shared/local config inside the wiki root: `.memory-wiki.yml`
-  (tracked) and `.memory-wiki.local.yml` (gitignored, per host).
+- Wiki repo: `~/.local/share/tessera` (override with `TESSERA_HOME`).
+- Optional shared/local config inside the wiki root: `.tessera.yml`
+  (tracked) and `.tessera.local.yml` (gitignored, per host).
 - Profile pointer: mark one live entry with `x-memory-wiki-profile: true`
   in frontmatter (currently `entities/solforged.md`). All three session
   hooks (`agy`, `claude`, `hermes`) emit a one-line pointer to it beside
@@ -116,7 +116,7 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
   session taint when local models unlock private areas.
 - **`tern`:** `tessera.path` loads `tern/`, which streams
   `tessera events --jsonl` from the local daemon and exposes TSP tabs.
-- **`hermes`:** `~/.hermes/plugins/memory-wiki` links to `hermes/`.
+- **`hermes`:** `~/.hermes/plugins/tessera` links to `hermes/`.
   - The plugin resolves `wiki` then `tessera` (`TESSERA_COMPAT=wiki`) on
     `PATH` or in `~/.local/bin`, with no Node.js runtime required.
   - `wiki(op="show"|"now")` and all `wiki_capture` ops return JSON
@@ -128,8 +128,8 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
     both the plugin and the provider:
 
     ```sh
-    hermes plugins enable memory-wiki
-    hermes config set memory.provider memory-wiki
+    hermes plugins enable tessera
+    hermes config set memory.provider tessera
     ```
 
     Then restart the gateway (`systemctl --user restart hermes-gateway`
@@ -148,9 +148,9 @@ tessera sync run           # force fetch + merge + push now
 ```
 
 `sync_schedule_status` checks both Tessera's own units
-(`tessera-sync.timer` / `io.sowilo.memory-wiki.sync`) and
-`nomos`-managed units (`dev.mise.memory-wiki-sync-timer.timer` /
-`dev.mise.memory-wiki-sync`), preferring a loaded unit.
+(`tessera-sync.timer` / `io.sowilo.tessera.sync`) and
+`nomos`-managed units (`dev.mise.tessera-sync-timer.timer` /
+`dev.mise.tessera-sync`), preferring a loaded unit.
 `tessera sync schedule install|uninstall` only touches Tessera's own
 unit names so it will not clobber a `nomos`-managed timer.
 
@@ -167,18 +167,18 @@ unit names so it will not clobber a `nomos`-managed timer.
 - **Content conflicts:** concurrent edits to the same `.md` file,
   `now.md`, `tasks/*.yaml`, or `cards/*.yaml` abort the merge to keep the
   tree clean, record `lastStatus: "conflict"` plus the conflicting paths
-  in `~/.cache/memory-wiki/sync/state.json`, print them in `sync status`,
+  in `~/.cache/tessera/sync/state.json`, print them in `sync status`,
   and append a one-line notice in `SessionStart` / `system_prompt` hooks.
 
 To resolve a stalled conflict:
 
 ```sh
-wiki sync status
-git -C ~/.local/share/memory-wiki merge origin/main
+tessera sync status
+git -C ~/.local/share/tessera merge origin/main
 # Resolve markers in the listed files, then:
-git -C ~/.local/share/memory-wiki add -A
-git -C ~/.local/share/memory-wiki commit --no-edit
-wiki sync run
+git -C ~/.local/share/tessera add -A
+git -C ~/.local/share/tessera commit --no-edit
+tessera sync run
 ```
 
 ## Switching the Git remote (for example to Forgejo)
@@ -189,8 +189,8 @@ as it accepts unattended SSH pushes of unsigned commits with
 host's SSH key):
 
 ```sh
-git -C ~/.local/share/memory-wiki remote set-url origin git@<forgejo-host>:<owner>/wiki.git
-wiki sync run
+git -C ~/.local/share/tessera remote set-url origin git@<forgejo-host>:<owner>/wiki.git
+tessera sync run
 ```
 
 Note on tailnet-only Forgejo: hosts on your Tailscale network can sync
@@ -226,7 +226,7 @@ behind an authenticated tunnel/proxy.
 
 5. Once `main` is pushed, refresh `~/.local/share/nomos/tessera` (or run
    `mise run switch` in `nomos`) and verify links with
-   `nomos-wiki-link --check`. On `sigil`, signed pull applies updates
+   `nomos-tessera-link --check`. On `sigil`, signed pull applies updates
    automatically after `git sign && git push` in `nomos`.
 
 ## Future: remote and cloud writers (Option B)
@@ -237,7 +237,7 @@ deploy key, and sync timer, keep Git as the single source of truth and
 add **one thin, service-agnostic writer** in front of `tessera`:
 
 - **Where it runs:** one always-on host (`sigil` or `codex`) with
-  `MEMORY_WIKI_DEFAULT_ONLY=1` so encrypted private areas never live on
+  `TESSERA_DEFAULT_ONLY=1` so encrypted private areas never live on
   or leave through the server.
 - **Protocol:** a small authenticated **Streamable HTTP MCP** endpoint
   (or minimal JSON-HTTP bridge wrapped in MCP) — bearer token or OAuth,

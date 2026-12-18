@@ -14,7 +14,6 @@ use crate::error::{Result, TesseraError};
 use crate::model::{InvestigationState, SourceMeta, Staleness, TrustTier, WikiEntry};
 
 const ALIASES_KEY: &str = "x-memory-wiki-aliases";
-const LEGACY_ALIASES_KEY: &str = "x-llm-wiki-aliases";
 const PROFILE_KEY: &str = "x-memory-wiki-profile";
 
 static LINK_RE: LazyLock<Regex> =
@@ -248,11 +247,9 @@ pub fn parse_okf_markdown(
 
     let mut aliases = Vec::new();
     let mut seen_alias = BTreeSet::new();
-    for key in [ALIASES_KEY, LEGACY_ALIASES_KEY] {
-        for item in string_list(fm, key) {
-            if seen_alias.insert(item.clone()) {
-                aliases.push(item);
-            }
+    for item in string_list(fm, ALIASES_KEY) {
+        if seen_alias.insert(item.clone()) {
+            aliases.push(item);
         }
     }
     let tags = string_list(fm, "tags");

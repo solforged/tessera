@@ -47,7 +47,7 @@ use tessera::wiki_ops::{
     about = "Tern-native personal knowledge, tasks, clocking, and FSRS-6 study engine over OKF Markdown"
 )]
 struct Cli {
-    /// Override wiki root directory (defaults to $MEMORY_WIKI_HOME or ~/.local/share/memory-wiki)
+    /// Override wiki root directory (defaults to $TESSERA_HOME or ~/.local/share/tessera)
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
@@ -1913,8 +1913,7 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
                         .into(),
                 ));
             }
-            let confirmed =
-                yes || std::env::var("MEMORY_WIKI_HUMAN_CONFIRMED").as_deref() == Ok("1");
+            let confirmed = yes || std::env::var("TESSERA_HUMAN_CONFIRMED").as_deref() == Ok("1");
             if !confirmed {
                 use std::io::{IsTerminal, Write};
                 if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {

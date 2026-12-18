@@ -541,7 +541,7 @@ pub fn build_dream_prompts(
 
     let system = format!(
         "{DREAM_MARKER}\n\
-You are the overnight 3-pillar consolidation (\"dream\") pass for Tessera (an OKF v0.3 memory-wiki + tasks + FSRS-6 study system).\n\
+You are the overnight 3-pillar consolidation (\"dream\") pass for Tessera (an OKF v0.3 wiki + tasks + FSRS-6 study system).\n\
 Output ONLY a single valid JSON object matching the schema below. No prose outside JSON.\n\n\
 Rules:\n\
 1. Pillar 1 — Wiki knowledge (`creates`, `updates`, `deprecations`, `now`):\n\
