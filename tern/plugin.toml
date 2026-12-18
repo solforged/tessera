@@ -1,7 +1,7 @@
 schema = 1
 id = "tessera"
 name = "Tessera"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 description = "Personal knowledge wiki, tasks, work clock, and FSRS-6 spaced repetition in Tern."
 icon = "note"
 host = "host.luau"
