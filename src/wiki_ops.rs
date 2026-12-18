@@ -29,7 +29,7 @@ pub const ALIASES_KEY: &str = "x-memory-wiki-aliases";
 
 pub const ROOT_INDEX: &str = "---\nokf_version: \"0.3\"\ntitle: wiki\ndescription: Personal knowledge base for agents and their human. Look names, projects and jargon up here before guessing.\n---\n";
 
-const DEFAULT_AGENTS_MD: &str = "# Wiki\n\nThis repository holds an OKF v0.3 personal knowledge base managed by Tessera.\nUse `tessera` or `wiki` CLI commands to read, capture, lint, and sync entries.\n";
+const DEFAULT_AGENTS_MD: &str = "# Wiki\n\nThis repository holds an OKF v0.3 personal knowledge base managed by Tessera.\nUse `tessera` CLI commands to read, capture, lint, and sync entries.\n";
 
 const NON_CONCEPT_PAGES: &[&str] = &[
     "AGENTS.md",
@@ -2622,7 +2622,7 @@ pub fn format_now_context(pages: &[NowPage], tools_mode: bool, profile: Option<&
             ));
         } else {
             lines.push(format!(
-                "The user's profile is the wiki entry `{id}`: read it with `wiki show {id}` when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki capture --id {id}`."
+                "The user's profile is the wiki entry `{id}`: read it with `tessera wiki show {id}` when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `tessera wiki capture --id {id}`."
             ));
         }
     }
@@ -2630,8 +2630,8 @@ pub fn format_now_context(pages: &[NowPage], tools_mode: bool, profile: Option<&
         lines.push("More of the wiki is available on demand via the `wiki` tool (`lookup`, `search`, `show`, `recent`).".into());
         lines.push("When the user asks to remember something, corrects a fact, or introduces a durable term, host, tool, or project, record or update it with `wiki_capture` (or `op: \"now\"`) without asking first — check `show` before replacing a body, and fold narrow details into the owning entry instead of minting new files.".into());
     } else {
-        lines.push("More of the wiki is available on demand via `wiki lookup <name>`, `wiki search <words>`, `wiki show <id>`, and `wiki recent`.".into());
-        lines.push("When the user asks to remember something, corrects a fact, or introduces a durable term, host, tool, or project, record or update it with `wiki capture` or `wiki now --set` without asking first — check `wiki show` before replacing a body, and fold narrow details into the owning entry instead of minting new files.".into());
+        lines.push("More of the wiki is available on demand via `tessera wiki lookup <name>`, `tessera wiki search <words>`, `tessera wiki show <id>`, and `tessera wiki recent`.".into());
+        lines.push("When the user asks to remember something, corrects a fact, or introduces a durable term, host, tool, or project, record or update it with `tessera wiki capture` or `tessera wiki now --set` without asking first — check `tessera wiki show` before replacing a body, and fold narrow details into the owning entry instead of minting new files.".into());
     }
     lines.join("\n").trim().to_owned()
 }

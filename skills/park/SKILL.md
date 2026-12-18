@@ -17,6 +17,6 @@ Save durable session state to Tessera (`~/.local/share/tessera`) before pausing,
    - saved diagram or artifact paths, if any (cite repo files in `sources` as `<repo>/<path>`, never bare `/` OS paths);
    - concrete next steps.
 3. If there is a concrete deferred follow-up action the user hasn't already tracked, optionally queue it into Triage with `tessera task add "<action>" --project <entry_id> --proposed --by <harness>/<model>` so it appears in Tern Triage without cluttering Today's Agenda.
-4. Never run `tessera wiki verify`, `wiki verify`, or `tessera triage accept` on a wiki draft, and never record credentials or private-area details in the default space.
+4. Never run `tessera wiki verify` or `tessera triage accept` on a wiki draft, and never record credentials or private-area details in the default space.
 5. When `context_notes` is available, replace it with a compact block (at most 20 lines) holding only the checkout or worktree path, branch, active PR or issue IDs, the wiki entry ID just updated, saved artifact paths, and the immediate next step.
 6. Report the wiki entry ID, what was captured (including any proposed task IDs), and whether uncommitted changes remain in the checkout.

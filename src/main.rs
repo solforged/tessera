@@ -1,3 +1,5 @@
+use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -28,16 +30,16 @@ use tessera::index::{
     SummaryCounts, TaskFilter, TriageItem,
 };
 use tessera::model::{Card, CardBody, Priority, Task, TaskStatus};
+use tessera::okf::scan_okf_area;
 use tessera::ops::{
     CardAddRequest, ReviewGradeReceipt, SourceAddRequest, TaskAddRequest, TaskDoneReceipt,
     TaskSetRequest, UndoReceipt,
 };
 use tessera::ui::hub::{self, HubTab};
 use tessera::ui::show;
-use tessera::wiki_compat::{self, read_body_input};
 use tessera::wiki_ops::{
-    self, CaptureRequest, DeprecateRequest, LintLevel, format_recall, init_wiki, lint, read_now,
-    read_recent, recall_entries, reindex_indexes, verify, write_now,
+    self, CaptureRequest, DeprecateRequest, LintLevel, file_sha256, format_recall, init_wiki, lint,
+    read_now, read_recent, recall_entries, reindex_indexes, verify, write_now,
 };
 
 #[derive(Debug, Parser)]
@@ -517,6 +519,8 @@ enum WikiCmd {
         words: Vec<String>,
         #[arg(long = "type")]
         entry_type: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
         #[arg(long)]
@@ -525,6 +529,10 @@ enum WikiCmd {
     List {
         #[arg(long = "type")]
         entry_type: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
         #[arg(long)]
         json: bool,
     },
@@ -853,15 +861,8 @@ impl ExecCtx {
 }
 
 fn main() -> ExitCode {
-    // Fast synchronous path for `wiki` argv0 compatibility and `hook <agy|claude|hermes>` without starting Tokio.
+    // Fast synchronous path for `hook <agy|claude|hermes>` without starting Tokio.
     let raw_args: Vec<String> = std::env::args().collect();
-    let invoked_as_wiki = raw_args
-        .first()
-        .and_then(|s| std::path::Path::new(s).file_name())
-        .and_then(|s| s.to_str())
-        .is_some_and(|name| name == "wiki")
-        || std::env::var_os("TESSERA_COMPAT").is_some_and(|v| v == "wiki");
-
     if raw_args.get(1).map(String::as_str) == Some("hook")
         && !raw_args.iter().any(|a| a == "--help" || a == "-h")
         && let Some(target) = raw_args.get(2)
@@ -874,17 +875,6 @@ fn main() -> ExitCode {
             Err(err) => {
                 eprintln!("error: {err}");
                 ExitCode::from(2)
-            }
-        };
-    }
-
-    if invoked_as_wiki {
-        return match wiki_compat::run_wiki_compat() {
-            Ok(0) => ExitCode::SUCCESS,
-            Ok(code) => ExitCode::from(code as u8),
-            Err(err) => {
-                eprintln!("wiki: {err}");
-                ExitCode::FAILURE
             }
         };
     }
@@ -1749,47 +1739,79 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
         WikiCmd::Search {
             words,
             entry_type,
+            status,
             limit,
             json,
         } => {
             let query = words.join(" ");
+            let fetch_limit = if status.is_some() {
+                limit.saturating_mul(4).max(1000)
+            } else {
+                limit
+            };
             let val = ctx
                 .call(DaemonRequest::WikiSearch {
                     query,
                     entry_type,
-                    limit,
+                    limit: fetch_limit,
                 })
                 .await?;
+            let mut hits: Vec<EntrySummary> = serde_json::from_value(val)?;
+            if let Some(st) = status.as_deref() {
+                hits.retain(|h| h.status == st);
+            }
+            hits.truncate(limit);
             if json {
-                println!("{}", serde_json::to_string_pretty(&val)?);
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else if hits.is_empty() {
+                println!("No matches.");
             } else {
-                let hits: Vec<EntrySummary> = serde_json::from_value(val)?;
-                if hits.is_empty() {
-                    println!("No matches.");
-                } else {
-                    for h in hits {
-                        println!("{} ({}, {}) {}", h.title, h.entry_type, h.status, h.id);
-                        if !h.description.is_empty() {
-                            println!("  {}", h.description);
-                        }
+                for h in hits {
+                    println!("{} ({}, {}) {}", h.title, h.entry_type, h.status, h.id);
+                    if !h.description.is_empty() {
+                        println!("  {}", h.description);
                     }
                 }
             }
         }
-        WikiCmd::List { entry_type, json } => {
+        WikiCmd::List {
+            entry_type,
+            status,
+            limit,
+            json,
+        } => {
             let val = ctx.call(DaemonRequest::WikiList { entry_type }).await?;
+            let mut hits: Vec<EntrySummary> = serde_json::from_value(val)?;
+            if let Some(st) = status.as_deref() {
+                hits.retain(|h| h.status == st);
+            }
+            if let Some(lim) = limit {
+                hits.truncate(lim);
+            }
             if json {
-                println!("{}", serde_json::to_string_pretty(&val)?);
+                println!("{}", serde_json::to_string_pretty(&hits)?);
             } else {
-                let hits: Vec<EntrySummary> = serde_json::from_value(val)?;
                 for h in hits {
                     println!("[{}] {} ({})", h.entry_type, h.title, h.id);
                 }
             }
         }
         WikiCmd::Show { id, json } => {
-            let val = ctx.call(DaemonRequest::WikiShow { id: id.clone() }).await?;
+            let mut val = ctx.call(DaemonRequest::WikiShow { id: id.clone() }).await?;
             if json {
+                if let Some(obj) = val.as_object_mut()
+                    && let Some(rel) = obj
+                        .get("entry")
+                        .and_then(|e| e.get("rel_path"))
+                        .and_then(|r| r.as_str())
+                    && let Ok(root) = ctx.cfg.area_root(&ctx.area)
+                    && let Ok(raw) = fs::read_to_string(root.join(rel))
+                {
+                    obj.insert(
+                        "revision".into(),
+                        serde_json::Value::String(file_sha256(&raw)),
+                    );
+                }
                 println!("{}", serde_json::to_string_pretty(&val)?);
             } else if let Some(d) = serde_json::from_value::<Option<EntryDetail>>(val)? {
                 println!(
@@ -2003,7 +2025,6 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
         }
         WikiCmd::Recall { words, json } => {
             let prompt = if words.is_empty() {
-                use std::io::Read;
                 let mut buf = String::new();
                 std::io::stdin().read_to_string(&mut buf)?;
                 buf
@@ -2011,13 +2032,14 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
                 words.join(" ")
             };
             let now_ms = Timestamp::now().as_millisecond();
-            let areas = vec![ctx.area.clone()];
-            let now_text: String = read_now(&ctx.cfg, &areas, now_ms)?
+            let area_root = ctx.cfg.area_root(&ctx.area)?;
+            let now_text: String = read_now(&ctx.cfg, std::slice::from_ref(&ctx.area), now_ms)?
                 .into_iter()
                 .map(|p| p.text)
                 .collect::<Vec<_>>()
                 .join("\n");
-            let entries = wiki_compat::load_entries(&ctx.cfg, &areas, now_ms)?;
+            let entries =
+                scan_okf_area(&area_root, &ctx.area, &ctx.cfg.private_areas, now_ms)?.entries;
             let hits = recall_entries(&ctx.cfg, &entries, &prompt, &now_text, 8);
             if json {
                 println!("{}", serde_json::to_string_pretty(&hits)?);
@@ -2589,4 +2611,28 @@ fn print_task_line(t: &Task) {
         format!("  ({})", meta.join(" · "))
     };
     println!("  [{}] {}  {}{suffix}", t.status.as_str(), t.id, t.title);
+}
+
+fn read_body_input(
+    body: Option<String>,
+    body_file: Option<String>,
+    positional_words: &[String],
+) -> Result<String> {
+    if let Some(b) = body {
+        return Ok(b);
+    }
+    if let Some(bf) = body_file {
+        if bf == "-" {
+            let mut buf = String::new();
+            std::io::stdin().read_to_string(&mut buf)?;
+            return Ok(buf);
+        }
+        return Ok(fs::read_to_string(PathBuf::from(bf))?);
+    }
+    if !positional_words.is_empty() {
+        return Ok(positional_words.join(" "));
+    }
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    Ok(buf)
 }

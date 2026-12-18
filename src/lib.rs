@@ -17,6 +17,5 @@ pub mod okf;
 pub mod ops;
 pub mod policy;
 pub mod ui;
-pub mod wiki_compat;
 pub mod wiki_ops;
 pub mod yaml_store;

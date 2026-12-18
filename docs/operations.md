@@ -1,25 +1,21 @@
 # Tessera Operations and Maintenance
 
 Practical reference for running, troubleshooting, and evolving Tessera
-(and its `wiki` CLI compatibility shim) across a `nomos`-managed
-fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
-[design.md](design.md).
+across a `nomos`-managed fleet. For the data model, FSRS-6 rules, and
+Tern UI contract, see [design.md](design.md).
 
 ## Architecture at a glance
 
 ```text
   Local clients                                   Remote / cloud (future)
   ─────────────                                   ───────────────────────
-  agy, claude ──▶ hooks.json ──▶ wiki hook ───┐   External service / cloud
+  agy, claude ──▶ hooks.json ──▶ tessera hook ┐   External service / cloud
   omp         ──▶ tessera.ts ──▶ tessera CLI ─┤   agent (e.g. Hermes Cloud)
   tern        ──▶ tessera.path ─▶ daemon.sock ┤         │ (planned Option B:
   hermes      ──▶ hermes/__init__.py ─────────┘          Streamable HTTP MCP)
                                               │
                                               ▼
-                       ~/.local/bin/wiki (sets TESSERA_COMPAT=wiki)
-                                              │
-                                              ▼
-                       `tessera` (mise-installed v3, or `~/.local/bin/tessera`)
+                       `tessera` (mise-installed v4, or `~/.local/bin/tessera`)
                           │                                 │
              reads/writes │ (.wiki-write.lock)              │ rebuildable cache
                           ▼                                 ▼
@@ -33,7 +29,7 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
                ├─ .tessera/events/<host>.jsonl
                └─ personal/, work/ (gitignored, encrypted)
                           │
-   every 10m via nomos    │ (plus detached `wiki sync` after Hermes writes)
+   every 10m via nomos    │ (plus detached `tessera sync` after Hermes writes)
    nomos-tessera-job sync ▼
              Git remote `origin` (private Forgejo or GitHub repo)
 ```
@@ -41,7 +37,7 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 ### Core invariants
 
 - **One writer implementation per host:** every harness invokes the same
-  `tessera` binary (directly or via `wiki` / `TESSERA_COMPAT=wiki`).
+  `tessera` binary directly.
 - **One write lock per area:** `.wiki-write.lock/pid` (with stale-PID
   recovery) serializes `capture`, `deprecate`, `verify`, `now --set`,
   `sync`, and `daemon` commits on the same host.
@@ -59,7 +55,7 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 
 | Path | Role |
 | --- | --- |
-| `src/wiki_compat.rs` | `wiki` argv0 / `TESSERA_COMPAT=wiki` CLI entrypoint |
+| `src/main.rs` | `tessera` CLI entrypoint (including zero-Tokio `hook` fast path and `wiki` subcommands) |
 | `src/wiki_ops.rs` | OKF `capture`, `deprecate`, `verify`, `now.md`, `--if-match`, `index.md`, `log.md`, `format_now_context` |
 | `src/okf.rs` | Bundle walk, YAML frontmatter parser, `find_profile_id` (`x-memory-wiki-profile: true`) |
 | `src/lock.rs` | `.wiki-write.lock` directory lock and atomic unsigned Git commit helper |
@@ -78,10 +74,9 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 ### Fleet wiring (`nomos`)
 
 - `modules/apps/tessera/mise.agents.toml` — installs `tessera` (pinned
-  to major `3`), clones `solforged/tessera` to
-  `~/.local/share/nomos/tessera`, installs the `wiki` /
-  `nomos-tessera-job` / `nomos-tessera-link` scripts, merges
-  `agy`/`claude` hooks, and registers the 10-minute sync schedule
+  to major `4`), clones `solforged/tessera` to
+  `~/.local/share/nomos/tessera`, installs the `nomos-tessera-job` /
+  `nomos-tessera-link` scripts, merges `agy`/`claude` hooks, and registers the 10-minute sync schedule
   (`dev.mise.tessera-sync-timer.timer` on Linux, `dev.mise.tessera-sync`
   LaunchAgent on macOS).
 - `bin/nomos-tessera-link` — links `skills/*`, `omp/extension.ts`,
@@ -109,21 +104,22 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 ## Client integrations
 
 - **`agy` and `claude`:** wired via hook configs calling
-  `~/.local/bin/wiki hook agy` or `claude`. Read-only default-space
-  `wiki`/`tessera` shell calls are auto-approved; `verify` and
+  `~/.local/share/mise/shims/tessera hook agy` or `claude`. Read-only
+  default-space `tessera` shell calls are auto-approved; `verify` and
   private-area references are blocked.
 - **`omp`:** `tessera.ts` calls `tessera` directly and tracks private
   session taint when local models unlock private areas.
 - **`tern`:** `tessera.path` loads `tern/`, which streams
   `tessera events --jsonl` from the local daemon and exposes TSP tabs.
 - **`hermes`:** `~/.hermes/plugins/tessera` links to `hermes/`.
-  - The plugin resolves `wiki` then `tessera` (`TESSERA_COMPAT=wiki`) on
-    `PATH` or in `~/.local/bin`, with no Node.js runtime required.
+  - The plugin resolves `tessera` on `PATH`, in `mise` shims
+    (`$XDG_DATA_HOME/mise/shims/tessera`), or in `~/.local/bin`, with no
+    Node.js runtime required.
   - `wiki(op="show"|"now")` and all `wiki_capture` ops return JSON
     containing `revision` (SHA-256). Pass `if_match` on updates,
     deprecations, and `now` edits to reject stale writes.
   - Successful `wiki_capture` calls launch a detached best-effort
-    `wiki sync` so edits push without waiting for the 10-minute timer.
+    `tessera sync` so edits push without waiting for the 10-minute timer.
   - Hermes plugins are opt-in in Hermes v1.0+, so on a fresh host enable
     both the plugin and the provider:
 
@@ -143,7 +139,7 @@ fleet. For the data model, FSRS-6 rules, and Tern UI contract, see
 Check current sync health and the active schedule:
 
 ```sh
-tessera sync status        # or: wiki sync status (add --json for raw fields)
+tessera sync status        # add --json for raw fields
 tessera sync run           # force fetch + merge + push now
 ```
 

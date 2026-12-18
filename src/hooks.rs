@@ -210,7 +210,7 @@ fn check_tool_guard(
     let (text, check_commands) = tool_guard_text(tool_name, args);
     if check_commands && runs_verify(&text) {
         return Some(
-            "Only the user verifies wiki entries. Give them the id to run: wiki verify <id>".into(),
+            "Only the user verifies wiki entries. Give them the id to run: tessera wiki verify <id>".into(),
         );
     }
     if !cfg.wiki_root.exists() {

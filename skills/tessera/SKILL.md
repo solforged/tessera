@@ -7,13 +7,13 @@ description: Look up or record what a name, term, project, current focus, or pas
 
 Tessera is a single binary managing the user's OKF v0.3 wiki (`~/.local/share/tessera`): Markdown prose (`concepts/`, `entities/`, `projects/`, `investigations/`, `sources/`, `now.md`), tasks (`tasks/*.yaml`), FSRS-6 study cards (`cards/*.yaml`), clocked work sessions (`.tessera/events/<host>.jsonl`), harness hooks, Git sync, encrypted private areas, and 3-pillar overnight dreaming.
 
-Every subcommand accepts `--json` for structured output. Symlinking `wiki -> tessera` also exposes drop-in `wiki` CLI compatibility.
+Every subcommand accepts `--json` for structured output.
 
 ## Trust gate
 
 - **Explicit user request:** when the user asks you to add a task, card, or source, omit `--proposed` so it goes live immediately. Pass `--by <harness>/<model>` when you know it. Every write is attributed and reversible with `tessera undo`.
 - **Ambient or speculative suggestion:** when proposing a follow-up task or card the user did not explicitly ask for (or during background synthesis), pass `--proposed`. Proposed items stay out of Today's Agenda and FSRS Due queues until the user accepts them in Triage.
-- **Wiki drafts and verification:** all OKF prose writes (`tessera wiki capture` / `deprecate`) land as `status: draft` (demoting any edited `stable` entry back to `draft`). Only the user verifies OKF wiki drafts — never run `tessera triage accept` on a wiki draft or run `tessera wiki verify` / `wiki verify` from an agent session.
+- **Wiki drafts and verification:** all OKF prose writes (`tessera wiki capture` / `deprecate`) land as `status: draft` (demoting any edited `stable` entry back to `draft`). Only the user verifies OKF wiki drafts — never run `tessera triage accept` on a wiki draft or run `tessera wiki verify` from an agent session.
 
 ## Read
 

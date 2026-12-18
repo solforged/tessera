@@ -1,10 +1,10 @@
 """Tessera wiki as a Hermes Agent memory provider.
 
-Runs the `wiki` CLI compatibility wrapper (or `tessera` with
-`TESSERA_COMPAT=wiki`): `wiki hook hermes` puts `now.md` and the user profile
-pointer in the system prompt, recalls entries a prompt names, and guards tool
-calls; the read and capture commands back the `wiki` and `wiki_capture` tools.
-Like the other hosted harnesses, Hermes reads and writes the default space only.
+Runs the `tessera` binary directly: `tessera hook hermes` puts `now.md` and the
+user profile pointer in the system prompt, recalls entries a prompt names, and
+guards tool calls; `tessera wiki` subcommands back the `wiki` and `wiki_capture`
+tools. Like the other hosted harnesses, Hermes reads and writes the default
+space only.
 
 The wiki is the user's, shared by every harness and Hermes profile, so
 nothing here is bound to `hermes_home`.
@@ -31,23 +31,23 @@ def _executable(path: Path) -> Optional[str]:
     return str(path) if path.is_file() and os.access(path, os.X_OK) else None
 
 
-def _wiki_cmd() -> Optional[tuple[list[str], dict[str, str]]]:
-    """Resolve the `wiki` shim or `tessera` binary plus required environment."""
-    local_bin = Path.home() / ".local" / "bin"
+def _tessera_cmd() -> Optional[tuple[list[str], dict[str, str]]]:
+    """Resolve the `tessera` binary plus required environment."""
+    home = Path.home()
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
     base_env = {"TESSERA_DEFAULT_ONLY": "1", "GIT_TERMINAL_PROMPT": "0"}
-    wiki = shutil.which("wiki") or _executable(local_bin / "wiki")
-    if wiki:
-        return [wiki], base_env
-    tessera = shutil.which("tessera") or _executable(local_bin / "tessera")
-    if tessera:
-        return [tessera], {**base_env, "TESSERA_COMPAT": "wiki"}
-    return None
+    tessera = (
+        shutil.which("tessera")
+        or _executable(data_home / "mise" / "shims" / "tessera")
+        or _executable(home / ".local" / "bin" / "tessera")
+    )
+    return ([tessera], base_env) if tessera else None
 
 
 def _run(argv: list[str], stdin: str = "") -> subprocess.CompletedProcess[str]:
-    resolved = _wiki_cmd()
+    resolved = _tessera_cmd()
     if resolved is None:
-        raise RuntimeError("tessera needs `wiki` or `tessera` on PATH or in ~/.local/bin")
+        raise RuntimeError("tessera binary not found on PATH, in mise shims, or in ~/.local/bin")
     cmd, extra_env = resolved
     return subprocess.run(
         [*cmd, *argv],
@@ -61,7 +61,7 @@ def _run(argv: list[str], stdin: str = "") -> subprocess.CompletedProcess[str]:
 
 def _trigger_sync() -> None:
     """Best-effort detached sync after a local write so edits reach the remote quickly."""
-    resolved = _wiki_cmd()
+    resolved = _tessera_cmd()
     if resolved is None:
         return
     cmd, extra_env = resolved
@@ -81,12 +81,12 @@ def _trigger_sync() -> None:
 def _hook(payload: dict[str, Any]) -> dict[str, Any]:
     result = _run(["hook", "hermes"], json.dumps(payload))
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"wiki hook exited with {result.returncode}")
+        raise RuntimeError(result.stderr.strip() or f"tessera hook exited with {result.returncode}")
     return json.loads(result.stdout or "{}")
 
 
 def _guard_tool_call(tool_name: str = "", args: Optional[dict[str, Any]] = None, **_: Any) -> Optional[dict[str, str]]:
-    """Hermes ``pre_tool_call``: block ``wiki verify`` and access to private areas."""
+    """Hermes ``pre_tool_call``: block ``tessera wiki verify`` and access to private areas."""
     if tool_name in ("wiki", "wiki_capture"):
         return None  # they run the CLI default-only
     from agent.runtime_cwd import resolve_agent_cwd
@@ -114,17 +114,17 @@ def _read_argv(args: dict[str, Any]) -> tuple[list[str], bool]:
     filters = [_flag(key, args[key]) for key in ("type", "status") if args.get(key)]
     match args.get("op"):
         case "lookup":
-            return ["lookup", *words], False
+            return ["wiki", "lookup", *words], False
         case "search":
-            return ["search", *filters, *words], False
+            return ["wiki", "search", *filters, *words], False
         case "show":
-            return ["--json", "show", *words], True
+            return ["wiki", "show", "--json", *words], True
         case "list":
-            return ["list", *filters, _flag("limit", LIST_LIMIT)], False
+            return ["wiki", "list", *filters, _flag("limit", LIST_LIMIT)], False
         case "recent":
-            return ["recent", _flag("limit", RECENT_LIMIT)], False
+            return ["wiki", "recent", _flag("limit", RECENT_LIMIT)], False
         case "now":
-            return ["--json", "now"], True
+            return ["wiki", "now", "--json"], True
         case op:
             raise ValueError(f"unknown wiki op {op!r}")
 
@@ -136,17 +136,17 @@ def _capture_argv(args: dict[str, Any], actor: str) -> tuple[list[str], str]:
     match_flag = [_flag("if-match", if_match)] if if_match else []
     match args.get("op") or "capture":
         case "now":
-            argv = ["--json", "now", "--set", "--body-file=-", *match_flag]
+            argv = ["wiki", "now", "--json", "--set", "--body-file=-", *match_flag]
             if args.get("stale_after"):
                 argv.append(_flag("stale-after", args["stale_after"]))
             return argv, body or ""
         case "deprecate":
-            argv = ["--json", "deprecate", _flag("by", actor), *match_flag]
+            argv = ["wiki", "deprecate", "--json", _flag("by", actor), *match_flag]
             if args.get("superseded_by"):
                 argv.append(_flag("superseded-by", args["superseded_by"]))
             return [*argv, *(["--", args["id"]] if args.get("id") else [])], ""
         case "capture":
-            argv = ["--json", "capture", _flag("by", actor), *match_flag]
+            argv = ["wiki", "capture", "--json", _flag("by", actor), *match_flag]
             for key, name in (
                 ("id", "id"),
                 ("type", "type"),
@@ -271,10 +271,10 @@ class TesseraProvider(MemoryProvider):
         return "tessera"
 
     def is_available(self) -> bool:
-        return _wiki_cmd() is not None
+        return _tessera_cmd() is not None
 
     def unavailable_reason(self) -> str:
-        return "tessera needs `wiki` or `tessera` on PATH or in ~/.local/bin."
+        return "tessera binary not found on PATH, in mise shims, or in ~/.local/bin."
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         pass  # the wiki lives outside hermes_home; each hook call names its session

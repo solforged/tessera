@@ -6,7 +6,7 @@ v0.3 Markdown wiki (`~/.local/share/tessera`).
 
 - **Pure OKF prose** (`concepts/`, `entities/`, `projects/`, `investigations/`,
   `sources/`, `now.md`) stays human- and agent-editable in Git, with native OKF
-  v0.3 writes, linting, verification, and `wiki` argv0 CLI compatibility.
+  v0.3 writes, linting, and verification.
 - **Structured collections** (`tasks/*.yaml`, `cards/*.yaml`) carry explicit stable
   ULIDs and link to OKF entries without risking prose rewrites.
 - **Per-host append-only event logs** (`.tessera/events/<host>.jsonl`) record

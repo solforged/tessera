@@ -55,10 +55,6 @@ const VALUE_FLAGS: &[&str] = &[
     "--deck",
 ];
 
-const WIKI_READ_ONLY_CMDS: &[&str] = &[
-    "lookup", "search", "show", "list", "recent", "status", "root", "lint", "now", "recall",
-];
-
 const SHELL_TOOLS: &[&str] = &[
     "run_command",
     "Bash",
@@ -680,7 +676,7 @@ pub fn runs_verify(text: &str) -> bool {
         })
 }
 
-/// True only for a single, metacharacter-free read-only `wiki` or `tessera` command
+/// True only for a single, metacharacter-free read-only `tessera` command
 /// in the default space — safe for hooks to auto-approve.
 pub fn is_safe_read_only_command(command: &str) -> bool {
     if command.trim().is_empty() {
@@ -705,34 +701,9 @@ pub fn is_safe_read_only_command(command: &str) -> bool {
         return false;
     }
     match call.tool {
-        CliTool::Wiki => is_safe_wiki_subcommand(call),
+        CliTool::Wiki => false,
         CliTool::Tessera => is_safe_tessera_subcommand(call),
     }
-}
-
-fn is_safe_wiki_subcommand(call: &CliInvocation) -> bool {
-    let sub = call.subcommand.as_str();
-    if sub == "dream" || sub == "sync" {
-        if call
-            .raw
-            .iter()
-            .any(|t| t == "--pull" || t.starts_with("--pull="))
-        {
-            return false;
-        }
-        return (call.positionals.get(1).map(String::as_str) == Some("status")
-            && call.positionals.len() == 2)
-            || (call.positionals.get(1).map(String::as_str) == Some("schedule")
-                && call.positionals.get(2).map(String::as_str) == Some("status")
-                && call.positionals.len() == 3);
-    }
-    if !WIKI_READ_ONLY_CMDS.contains(&sub) {
-        return false;
-    }
-    if sub == "now" && call.has_set {
-        return false;
-    }
-    true
 }
 
 fn is_safe_tessera_subcommand(call: &CliInvocation) -> bool {
@@ -783,7 +754,8 @@ mod tests {
 
     #[test]
     fn checks_safe_readonly_and_verify_commands() {
-        assert!(is_safe_read_only_command("wiki lookup tessera"));
+        assert!(!is_safe_read_only_command("wiki lookup tessera"));
+        assert!(is_safe_read_only_command("tessera wiki lookup tessera"));
         assert!(is_safe_read_only_command("tessera agenda --json"));
         assert!(is_safe_read_only_command(
             "tessera wiki show projects/tessera --json"
