@@ -65,6 +65,7 @@ jobs:
             extra+=(--prerelease)
           fi
           gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes \
             "${extra[@]}"

@@ -24,3 +24,8 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
+        env:
+          GIT_AUTHOR_NAME: Tessera CI
+          GIT_AUTHOR_EMAIL: ci@tessera.invalid
+          GIT_COMMITTER_NAME: Tessera CI
+          GIT_COMMITTER_EMAIL: ci@tessera.invalid
