@@ -23,8 +23,8 @@ use crate::dream::{
 };
 use crate::error::{Result, TesseraError, validation};
 use crate::git_sync::{
-    DEFAULT_SYNC_INTERVAL, git_sync_status, install_sync_schedule, sync_default,
-    uninstall_sync_schedule,
+    DEFAULT_SYNC_INTERVAL, format_sync_state_lines, git_sync_status, install_sync_schedule,
+    sync_default, uninstall_sync_schedule,
 };
 use crate::hooks;
 use crate::model::{Staleness, WikiEntry};
@@ -1031,6 +1031,9 @@ pub fn run_wiki_compat() -> Result<i32> {
                             },
                             st.schedule.label
                         );
+                        for line in format_sync_state_lines(&st.state) {
+                            println!("{line}");
+                        }
                     }
                     Ok(0)
                 }

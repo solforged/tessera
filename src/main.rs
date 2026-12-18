@@ -19,8 +19,8 @@ use tessera::dream::{
 use tessera::error::{Result, TesseraError, validation};
 use tessera::fsrs::{self, Grade};
 use tessera::git_sync::{
-    DEFAULT_SYNC_INTERVAL, git_sync_status, install_sync_schedule, sync_default,
-    sync_schedule_status, uninstall_sync_schedule,
+    DEFAULT_SYNC_INTERVAL, format_sync_state_lines, git_sync_status, install_sync_schedule,
+    sync_default, sync_schedule_status, uninstall_sync_schedule,
 };
 use tessera::hooks;
 use tessera::index::{
@@ -2136,6 +2136,9 @@ async fn handle_sync(ctx: &ExecCtx, cmd: Option<SyncCmd>) -> Result<()> {
                     st.schedule.backend,
                     st.schedule.label
                 );
+                for line in format_sync_state_lines(&st.state) {
+                    println!("{line}");
+                }
             }
         }
         SyncCmd::Schedule {

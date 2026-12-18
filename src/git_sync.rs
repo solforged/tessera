@@ -18,8 +18,15 @@ use crate::wiki_ops::render_indexes;
 
 pub const SYNC_LAUNCH_AGENT_LABEL: &str = "io.sowilo.memory-wiki.sync";
 pub const SYNC_SYSTEMD_UNIT: &str = "tessera-sync";
+const MANAGED_LAUNCH_AGENT_LABELS: &[&str] =
+    &[SYNC_LAUNCH_AGENT_LABEL, "dev.mise.memory-wiki-sync"];
+const MANAGED_SYSTEMD_TIMERS: &[&str] = &[
+    "tessera-sync.timer",
+    "dev.mise.memory-wiki-sync-timer.timer",
+];
 pub const DEFAULT_SYNC_INTERVAL: u64 = 600;
 pub const DEFAULT_SYNC_THROTTLE: u64 = 15;
+const MAX_PUSH_RETRY_ATTEMPTS: usize = 3;
 
 pub fn sync_cache_dir() -> PathBuf {
     shared_wiki_cache_dir().join("sync")
@@ -91,6 +98,40 @@ pub struct SyncOutcome {
     pub merge_mode: Option<String>,
     pub reindexed: bool,
     pub pushed: bool,
+}
+
+/// Formats human-readable status lines for the last recorded sync run and any conflict/error.
+pub fn format_sync_state_lines(state: &GitSyncState) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(status) = &state.last_status {
+        let mut line = match &state.last_run_at {
+            Some(at) => format!("Last sync: {status} ({at})"),
+            None => format!("Last sync: {status}"),
+        };
+        if let Some(reason) = &state.last_reason {
+            line.push_str(&format!(" — {reason}"));
+        }
+        lines.push(line);
+    }
+    if !state.conflicts.is_empty() {
+        lines.push(format!("Conflicts: {}", state.conflicts.join(", ")));
+    }
+    if let Some(err) = &state.last_error {
+        lines.push(format!("Error:     {err}"));
+    }
+    lines
+}
+
+fn is_push_retryable(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "non-fast-forward",
+        "fetch first",
+        "cannot lock ref",
+        "stale info",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 pub fn load_sync_state(cache_dir: &Path) -> GitSyncState {
@@ -476,158 +517,168 @@ pub fn sync_default(
         });
     }
 
-    if !push_only {
-        let fetch = git_run(root, &["fetch", "--quiet", "--prune", remote])?;
-        if !fetch.status.success() {
-            let err = format!(
-                "git fetch {remote} failed: {}",
-                String::from_utf8_lossy(&fetch.stderr).trim()
-            );
-            state.last_status = Some("error".into());
-            state.last_error = Some(err.clone());
-            let _ = save_sync_state(&cache_dir, &state);
-            return Err(TesseraError::Git(err));
-        }
-    }
-
     let remote_ref = format!("refs/remotes/{remote}/{branch}");
-    let head_before;
-    let head_after;
-    let remote_sha;
+    let mut head_before: Option<String> = None;
+    let mut head_after = String::new();
     let mut pulled = false;
     let mut merge_mode: Option<String> = None;
     let mut reindexed = false;
+    let mut pushed = false;
 
-    {
-        let _wlock = WriteLock::acquire(root)?;
-        let dirty_now = dirty_lines(root)?;
-        if !dirty_now.is_empty() {
-            let reason = "working tree changed during fetch; skipping merge".to_owned();
-            state.last_status = Some("skipped".into());
-            state.last_reason = Some(reason.clone());
-            let _ = save_sync_state(&cache_dir, &state);
-            return Ok(SyncOutcome {
-                status: "skipped".into(),
-                reason: Some(reason),
-                at,
-                root: root.clone(),
-                remote: remote.to_owned(),
-                remote_url,
-                branch,
-                head_before: None,
-                head: None,
-                pulled: false,
-                merge_mode: None,
-                reindexed: false,
-                pushed: false,
-            });
+    for attempt in 1..=MAX_PUSH_RETRY_ATTEMPTS {
+        if !push_only {
+            let fetch = git_run(root, &["fetch", "--quiet", "--prune", remote])?;
+            if !fetch.status.success() {
+                let err = format!(
+                    "git fetch {remote} failed: {}",
+                    String::from_utf8_lossy(&fetch.stderr).trim()
+                );
+                state.last_status = Some("error".into());
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(&cache_dir, &state);
+                return Err(TesseraError::Git(err));
+            }
         }
 
-        head_before = rev_parse(root, "HEAD")
-            .ok_or_else(|| validation(format!("{} has no commits yet", root.display())))?;
-        remote_sha = rev_parse(root, &remote_ref);
-
-        if !push_only
-            && let Some(rsha) = &remote_sha
-            && rsha != &head_before
+        let remote_sha;
         {
-            let already = git_run(root, &["merge-base", "--is-ancestor", rsha, "HEAD"])?
-                .status
-                .success();
-            if !already {
-                let can_ff = git_run(root, &["merge-base", "--is-ancestor", "HEAD", rsha])?
+            let _wlock = WriteLock::acquire(root)?;
+            let dirty_now = dirty_lines(root)?;
+            if !dirty_now.is_empty() {
+                let reason = "working tree changed during fetch; skipping merge".to_owned();
+                state.last_status = Some("skipped".into());
+                state.last_reason = Some(reason.clone());
+                let _ = save_sync_state(&cache_dir, &state);
+                return Ok(SyncOutcome {
+                    status: "skipped".into(),
+                    reason: Some(reason),
+                    at,
+                    root: root.clone(),
+                    remote: remote.to_owned(),
+                    remote_url,
+                    branch,
+                    head_before,
+                    head: None,
+                    pulled,
+                    merge_mode,
+                    reindexed,
+                    pushed: false,
+                });
+            }
+
+            let cur_head = rev_parse(root, "HEAD")
+                .ok_or_else(|| validation(format!("{} has no commits yet", root.display())))?;
+            if head_before.is_none() {
+                head_before = Some(cur_head.clone());
+            }
+            remote_sha = rev_parse(root, &remote_ref);
+            let mut this_pulled = false;
+
+            if !push_only
+                && let Some(rsha) = &remote_sha
+                && rsha != &cur_head
+            {
+                let already = git_run(root, &["merge-base", "--is-ancestor", rsha, "HEAD"])?
                     .status
                     .success();
-                if can_ff {
-                    let ff = git_run(root, &["merge", "--quiet", "--ff-only", &remote_ref])?;
-                    if !ff.status.success() {
-                        return Err(TesseraError::Git(
-                            String::from_utf8_lossy(&ff.stderr).trim().to_owned(),
-                        ));
-                    }
-                    pulled = true;
-                    merge_mode = Some("fast-forward".into());
-                } else {
-                    let merge = git_cmd_unsigned(root)
-                        .args([
-                            "merge",
-                            "--quiet",
-                            "--no-edit",
-                            "-m",
-                            &format!("Merge wiki changes from {remote}"),
-                            &remote_ref,
-                        ])
-                        .output()?;
-                    if merge.status.success() {
-                        pulled = true;
-                        merge_mode = Some("merge".into());
+                if !already {
+                    let can_ff = git_run(root, &["merge-base", "--is-ancestor", "HEAD", rsha])?
+                        .status
+                        .success();
+                    if can_ff {
+                        let ff = git_run(root, &["merge", "--quiet", "--ff-only", &remote_ref])?;
+                        if !ff.status.success() {
+                            return Err(TesseraError::Git(
+                                String::from_utf8_lossy(&ff.stderr).trim().to_owned(),
+                            ));
+                        }
+                        this_pulled = true;
+                        merge_mode = Some("fast-forward".into());
                     } else {
-                        let unmerged_out =
-                            git_run(root, &["diff", "--name-only", "--diff-filter=U"])?;
-                        let unmerged: Vec<String> = String::from_utf8_lossy(&unmerged_out.stdout)
-                            .lines()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .collect();
-                        if resolve_generated_conflicts(cfg, &unmerged)? {
-                            pulled = true;
-                            merge_mode = Some("merge-auto".into());
+                        let merge = git_cmd_unsigned(root)
+                            .args([
+                                "merge",
+                                "--quiet",
+                                "--no-edit",
+                                "-m",
+                                &format!("Merge wiki changes from {remote}"),
+                                &remote_ref,
+                            ])
+                            .output()?;
+                        if merge.status.success() {
+                            this_pulled = true;
+                            merge_mode = Some("merge".into());
                         } else {
-                            let _ = git_run(root, &["merge", "--abort"]);
-                            let list = unmerged.join(", ");
-                            let err = format!(
-                                "merge conflicts in {list}; merge aborted to keep the wiki clean. Resolve manually with: git -C {} merge {remote}/{branch}",
-                                root.display()
-                            );
-                            state.last_status = Some("conflict".into());
-                            state.last_error = Some(err.clone());
-                            state.conflicts = unmerged;
-                            let _ = save_sync_state(&cache_dir, &state);
-                            return Err(TesseraError::Git(err));
+                            let unmerged_out =
+                                git_run(root, &["diff", "--name-only", "--diff-filter=U"])?;
+                            let unmerged: Vec<String> =
+                                String::from_utf8_lossy(&unmerged_out.stdout)
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned)
+                                    .collect();
+                            if resolve_generated_conflicts(cfg, &unmerged)? {
+                                this_pulled = true;
+                                merge_mode = Some("merge-auto".into());
+                            } else {
+                                let _ = git_run(root, &["merge", "--abort"]);
+                                let list = unmerged.join(", ");
+                                let err = format!(
+                                    "merge conflicts in {list}; merge aborted to keep the wiki clean. Resolve manually with: git -C {} merge {remote}/{branch}",
+                                    root.display()
+                                );
+                                state.last_status = Some("conflict".into());
+                                state.last_error = Some(err.clone());
+                                state.conflicts = unmerged;
+                                let _ = save_sync_state(&cache_dir, &state);
+                                return Err(TesseraError::Git(err));
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if pulled {
-            let changed = write_changed_indexes(cfg)?;
-            if !changed.is_empty() {
-                let rels: Vec<String> = changed
-                    .iter()
-                    .map(|p| {
-                        p.strip_prefix(root)
-                            .unwrap_or(p)
-                            .to_string_lossy()
-                            .replace('\\', "/")
-                    })
-                    .collect();
-                let mut add_args = vec!["add", "--"];
-                for r in &rels {
-                    add_args.push(r.as_str());
+            if this_pulled {
+                pulled = true;
+                let changed = write_changed_indexes(cfg)?;
+                if !changed.is_empty() {
+                    let rels: Vec<String> = changed
+                        .iter()
+                        .map(|p| {
+                            p.strip_prefix(root)
+                                .unwrap_or(p)
+                                .to_string_lossy()
+                                .replace('\\', "/")
+                        })
+                        .collect();
+                    let mut add_args = vec!["add", "--"];
+                    for r in &rels {
+                        add_args.push(r.as_str());
+                    }
+                    let _ = git_run(root, &add_args)?;
+                    let mut cm = git_cmd_unsigned(root);
+                    cm.args(["commit", "--quiet", "-m", "Rebuild the index", "--"]);
+                    for r in &rels {
+                        cm.arg(r);
+                    }
+                    let cm_out = cm.output()?;
+                    if !cm_out.status.success() {
+                        return Err(TesseraError::Git(
+                            String::from_utf8_lossy(&cm_out.stderr).trim().to_owned(),
+                        ));
+                    }
+                    reindexed = true;
                 }
-                let _ = git_run(root, &add_args)?;
-                let mut cm = git_cmd_unsigned(root);
-                cm.args(["commit", "--quiet", "-m", "Rebuild the index", "--"]);
-                for r in &rels {
-                    cm.arg(r);
-                }
-                let cm_out = cm.output()?;
-                if !cm_out.status.success() {
-                    return Err(TesseraError::Git(
-                        String::from_utf8_lossy(&cm_out.stderr).trim().to_owned(),
-                    ));
-                }
-                reindexed = true;
             }
+
+            head_after = rev_parse(root, "HEAD").unwrap_or(cur_head);
         }
 
-        head_after = rev_parse(root, "HEAD").unwrap_or_else(|| head_before.clone());
-    }
+        if pull_only || (!push_only && remote_sha.as_deref() == Some(head_after.as_str())) {
+            break;
+        }
 
-    let mut pushed = false;
-    if !pull_only && (push_only || remote_sha.as_deref() != Some(head_after.as_str())) {
         let has_upstream = git_run(
             root,
             &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
@@ -642,17 +693,20 @@ pub fn sync_default(
         args.push(remote);
         args.push(&refspec);
         let push = git_run(root, &args)?;
-        if !push.status.success() {
-            let err = format!(
-                "git push {remote} failed: {}",
-                String::from_utf8_lossy(&push.stderr).trim()
-            );
-            state.last_status = Some("error".into());
-            state.last_error = Some(err.clone());
-            let _ = save_sync_state(&cache_dir, &state);
-            return Err(TesseraError::Git(err));
+        if push.status.success() {
+            pushed = true;
+            break;
         }
-        pushed = true;
+        let stderr = String::from_utf8_lossy(&push.stderr).trim().to_owned();
+        if !push_only && attempt < MAX_PUSH_RETRY_ATTEMPTS && is_push_retryable(&stderr) {
+            continue;
+        }
+        let err = format!("git push {remote} failed: {stderr}");
+        state.last_status = Some("error".into());
+        state.last_error = Some(err.clone());
+        state.conflicts.clear();
+        let _ = save_sync_state(&cache_dir, &state);
+        return Err(TesseraError::Git(err));
     }
 
     state.last_status = Some("ok".into());
@@ -675,7 +729,7 @@ pub fn sync_default(
         remote: remote.to_owned(),
         remote_url,
         branch,
-        head_before: Some(head_before),
+        head_before,
         head: Some(head_after),
         pulled,
         merge_mode,
@@ -765,44 +819,71 @@ fn launch_agent_plist(label: &str) -> PathBuf {
     home_dir().join(format!("Library/LaunchAgents/{label}.plist"))
 }
 
+fn sync_schedule_status_with(
+    dir: &Path,
+    backend: &str,
+    candidates: &[&str],
+    suffix: &str,
+    is_loaded: impl Fn(&str) -> bool,
+) -> ScheduleStatus {
+    let mut first_installed: Option<ScheduleStatus> = None;
+    for &label in candidates {
+        let path = dir.join(format!("{label}{suffix}"));
+        if !path.exists() {
+            continue;
+        }
+        let loaded = is_loaded(label);
+        let status = ScheduleStatus {
+            backend: backend.into(),
+            label: label.into(),
+            path,
+            installed: true,
+            loaded,
+        };
+        if loaded {
+            return status;
+        }
+        if first_installed.is_none() {
+            first_installed = Some(status);
+        }
+    }
+    first_installed.unwrap_or_else(|| {
+        let label = candidates[0];
+        ScheduleStatus {
+            backend: backend.into(),
+            label: label.into(),
+            path: dir.join(format!("{label}{suffix}")),
+            installed: false,
+            loaded: false,
+        }
+    })
+}
+
 pub fn sync_schedule_status() -> ScheduleStatus {
     if cfg!(target_os = "macos") {
-        let path = launch_agent_plist(SYNC_LAUNCH_AGENT_LABEL);
-        let installed = path.exists();
-        let loaded = installed
-            && Command::new("launchctl")
-                .args(["list", SYNC_LAUNCH_AGENT_LABEL])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-        ScheduleStatus {
-            backend: "launchd".into(),
-            label: SYNC_LAUNCH_AGENT_LABEL.into(),
-            path,
-            installed,
-            loaded,
-        }
+        let dir = home_dir().join("Library/LaunchAgents");
+        sync_schedule_status_with(
+            &dir,
+            "launchd",
+            MANAGED_LAUNCH_AGENT_LABELS,
+            ".plist",
+            |l| {
+                Command::new("launchctl")
+                    .args(["list", l])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            },
+        )
     } else {
-        let path = systemd_user_dir().join(format!("{SYNC_SYSTEMD_UNIT}.timer"));
-        let installed = path.exists();
-        let loaded = installed
-            && Command::new("systemctl")
-                .args([
-                    "--user",
-                    "is-active",
-                    "--quiet",
-                    &format!("{SYNC_SYSTEMD_UNIT}.timer"),
-                ])
+        let dir = systemd_user_dir();
+        sync_schedule_status_with(&dir, "systemd", MANAGED_SYSTEMD_TIMERS, "", |unit| {
+            Command::new("systemctl")
+                .args(["--user", "is-active", "--quiet", unit])
                 .status()
                 .map(|s| s.success())
-                .unwrap_or(false);
-        ScheduleStatus {
-            backend: "systemd".into(),
-            label: format!("{SYNC_SYSTEMD_UNIT}.timer"),
-            path,
-            installed,
-            loaded,
-        }
+                .unwrap_or(false)
+        })
     }
 }
 
@@ -1057,5 +1138,160 @@ mod tests {
         assert!(b_root.join("concepts/beta.md").exists());
         let log = fs::read_to_string(b_root.join("log.md")).unwrap();
         assert!(log.contains("Alpha") && log.contains("Beta"));
+    }
+
+    #[test]
+    fn schedule_status_detects_nomos_managed_unit_and_prefers_loaded() {
+        let tmp = TempDir::new().unwrap();
+        let absent =
+            sync_schedule_status_with(tmp.path(), "systemd", MANAGED_SYSTEMD_TIMERS, "", |_| false);
+        assert_eq!(absent.label, "tessera-sync.timer");
+        assert!(!absent.installed && !absent.loaded);
+
+        fs::write(tmp.path().join("dev.mise.memory-wiki-sync-timer.timer"), "").unwrap();
+        let nomos =
+            sync_schedule_status_with(tmp.path(), "systemd", MANAGED_SYSTEMD_TIMERS, "", |u| {
+                u == "dev.mise.memory-wiki-sync-timer.timer"
+            });
+        assert_eq!(nomos.label, "dev.mise.memory-wiki-sync-timer.timer");
+        assert!(nomos.installed && nomos.loaded);
+
+        // An unloaded tessera timer does not shadow an active nomos timer.
+        fs::write(tmp.path().join("tessera-sync.timer"), "").unwrap();
+        let preferred =
+            sync_schedule_status_with(tmp.path(), "systemd", MANAGED_SYSTEMD_TIMERS, "", |u| {
+                u == "dev.mise.memory-wiki-sync-timer.timer"
+            });
+        assert_eq!(preferred.label, "dev.mise.memory-wiki-sync-timer.timer");
+        assert!(preferred.loaded);
+    }
+
+    #[test]
+    fn push_retry_classifies_concurrent_rejections_only() {
+        assert!(is_push_retryable(
+            "! [rejected] HEAD -> main (non-fast-forward)"
+        ));
+        assert!(is_push_retryable("! [rejected] HEAD -> main (fetch first)"));
+        assert!(is_push_retryable(
+            "error: cannot lock ref 'refs/heads/main'"
+        ));
+        assert!(is_push_retryable("! [rejected] HEAD -> main (stale info)"));
+        assert!(!is_push_retryable(
+            "! [remote rejected] main -> main (pre-receive hook declined)"
+        ));
+        assert!(!is_push_retryable("Permission denied (publickey)."));
+    }
+
+    #[test]
+    fn sync_default_retries_when_remote_advances_before_push() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let bare = tmp.path().join("remote.git");
+        let a_root = tmp.path().join("host-a");
+        let b_root = tmp.path().join("host-b");
+        let marker = tmp.path().join("injected");
+
+        assert!(
+            Command::new("git")
+                .args(["init", "--bare", "--quiet"])
+                .arg(&bare)
+                .status()
+                .unwrap()
+                .success()
+        );
+        init_wiki(&a_root, "human:admin", true).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["-C"])
+                .arg(&a_root)
+                .args(["remote", "add", "origin"])
+                .arg(&bare)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let cfg_a = AppConfig::from_paths(a_root.clone(), tmp.path().join("cache-a")).unwrap();
+        sync_default(
+            &cfg_a,
+            "origin",
+            false,
+            false,
+            Some(&tmp.path().join("s-a")),
+        )
+        .unwrap();
+
+        assert!(
+            Command::new("git")
+                .args(["clone", "--quiet"])
+                .arg(&bare)
+                .arg(&b_root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let cfg_b = AppConfig::from_paths(b_root.clone(), tmp.path().join("cache-b")).unwrap();
+
+        capture(
+            &cfg_a,
+            CaptureRequest {
+                by: "antigravity/test".into(),
+                entry_type: Some("Concept".into()),
+                title: Some("Alpha".into()),
+                description: Some("First.".into()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        capture(
+            &cfg_b,
+            CaptureRequest {
+                by: "antigravity/test".into(),
+                entry_type: Some("Concept".into()),
+                title: Some("Beta".into()),
+                description: Some("Second.".into()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+        // First push from host-b lets host-a land first, triggering a real remote rejection and retry.
+        let hooks_dir = tmp.path().join("b-hooks");
+        fs::create_dir(&hooks_dir).unwrap();
+        let hook = hooks_dir.join("pre-push");
+        let script = format!(
+            "#!/bin/sh\nif [ ! -f '{marker}' ]; then\n  : > '{marker}'\n  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\n  git -C '{a}' push --no-verify --quiet origin HEAD\nfi\nexit 0\n",
+            marker = marker.display(),
+            a = a_root.display(),
+        );
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["-C"])
+                .arg(&b_root)
+                .args(["config", "core.hooksPath"])
+                .arg(&hooks_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let outcome = sync_default(
+            &cfg_b,
+            "origin",
+            false,
+            false,
+            Some(&tmp.path().join("s-b")),
+        )
+        .unwrap();
+        assert_eq!(outcome.status, "ok");
+        assert!(outcome.pulled);
+        assert!(outcome.pushed);
+        assert!(marker.exists());
+        assert!(b_root.join("concepts/alpha.md").exists());
+        assert!(b_root.join("concepts/beta.md").exists());
     }
 }
