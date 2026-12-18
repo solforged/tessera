@@ -2,3 +2,4 @@
 /.tessera/
 .DS_Store
 /.claude/worktrees/
+hermes/__pycache__/

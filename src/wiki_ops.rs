@@ -2596,8 +2596,8 @@ pub fn format_recall_markdown(hits: &[RecallHit]) -> String {
     format!("*Wiki recall:* {}", items.join(" · "))
 }
 
-pub fn format_now_context(pages: &[NowPage], omp_mode: bool) -> String {
-    if pages.is_empty() {
+pub fn format_now_context(pages: &[NowPage], tools_mode: bool, profile: Option<&str>) -> String {
+    if pages.is_empty() && profile.is_none() {
         return String::new();
     }
     let mut lines = Vec::new();
@@ -2617,7 +2617,18 @@ pub fn format_now_context(pages: &[NowPage], omp_mode: bool) -> String {
             lines.push(String::new());
         }
     }
-    if omp_mode {
+    if let Some(id) = profile {
+        if tools_mode {
+            lines.push(format!(
+                "The user's profile is the memory-wiki entry `{id}`: read it with the `wiki` tool (`op: \"show\"`) when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki_capture`."
+            ));
+        } else {
+            lines.push(format!(
+                "The user's profile is the memory-wiki entry `{id}`: read it with `wiki show {id}` when their background, circumstances, or preferences bear on the answer, and fold durable facts about them into it with `wiki capture --id {id}`."
+            ));
+        }
+    }
+    if tools_mode {
         lines.push("More of the memory-wiki is available on demand via the `wiki` tool (`lookup`, `search`, `show`, `recent`).".into());
         lines.push("When the user asks to remember something, corrects a fact, or introduces a durable term, host, tool, or project, record or update it with `wiki_capture` (or `op: \"now\"`) without asking first — check `show` before replacing a body, and fold narrow details into the owning entry instead of minting new files.".into());
     } else {

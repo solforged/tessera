@@ -292,6 +292,9 @@ impl AppConfig {
         if env::var_os("CLAUDECODE").is_some() {
             return "claude-code/cli".into();
         }
+        if env::var_os("HERMES_AGENT").is_some() {
+            return "hermes/cli".into();
+        }
         if env::var_os("PI_CODING_AGENT_DIR").is_some() {
             return "pi/cli".into();
         }
@@ -398,12 +401,13 @@ pub fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
 pub fn is_agent_env() -> bool {
     env::var_os("ANTIGRAVITY_AGENT").is_some()
         || env::var_os("CLAUDECODE").is_some()
+        || env::var_os("HERMES_AGENT").is_some()
         || env::var_os("PI_CODING_AGENT_DIR").is_some()
         || env::var_os("OMP_PROFILE").is_some()
 }
 
 pub fn is_hosted_agent_env() -> bool {
-    if env::var_os("ANTIGRAVITY_AGENT").is_some() {
+    if env::var_os("ANTIGRAVITY_AGENT").is_some() || env::var_os("HERMES_AGENT").is_some() {
         return true;
     }
     if env::var_os("CLAUDECODE").is_some() {

@@ -78,7 +78,7 @@ tessera undo
 ```sh
 tessera sync [run|status|schedule install|uninstall]     # default-space Git sync
 tessera dream [run --now|--dry-run|status|undo|schedule] # 3-pillar overnight synthesis
-tessera hook agy | claude                                # fast-path harness hook entrypoint
+tessera hook agy | claude | hermes                       # fast-path harness hook entrypoint
 ```
 
 ## Private areas

@@ -15,6 +15,7 @@ use crate::model::{InvestigationState, SourceMeta, Staleness, TrustTier, WikiEnt
 
 const ALIASES_KEY: &str = "x-memory-wiki-aliases";
 const LEGACY_ALIASES_KEY: &str = "x-llm-wiki-aliases";
+const PROFILE_KEY: &str = "x-memory-wiki-profile";
 
 static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)").expect("valid regex"));
@@ -77,6 +78,54 @@ pub fn scan_okf_area(
     }
 
     Ok(ScanOutput { entries, warnings })
+}
+
+/// Returns the ID of the first non-deprecated OKF entry marked `x-memory-wiki-profile: true`.
+pub fn find_profile_id(area_root: &Path, private_areas: &BTreeSet<String>) -> Option<String> {
+    let canonical_root = fs::canonicalize(area_root).ok()?;
+    let mut rel_files = Vec::new();
+    let mut warnings = Vec::new();
+    walk_dir(
+        &canonical_root,
+        area_root,
+        "",
+        true,
+        private_areas,
+        &mut rel_files,
+        &mut warnings,
+    )
+    .ok()?;
+    rel_files.sort();
+    for rel in rel_files {
+        if !rel.ends_with(".md") {
+            continue;
+        }
+        let base = rel.rsplit('/').next().unwrap_or(&rel);
+        if base == "index.md" || base == "log.md" {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(area_root.join(&rel)) else {
+            continue;
+        };
+        if !raw.contains(PROFILE_KEY) {
+            continue;
+        }
+        let (Some(fm_str), _) = split_frontmatter(&raw) else {
+            continue;
+        };
+        let Ok(Value::Mapping(fm)) = serde_yaml_ng::from_str::<Value>(fm_str) else {
+            continue;
+        };
+        if present_string(&fm, "type").is_none() {
+            continue;
+        }
+        let deprecated = present_string(&fm, "status").as_deref() == Some("deprecated");
+        let is_profile = get_value(&fm, PROFILE_KEY).and_then(Value::as_bool) == Some(true);
+        if is_profile && !deprecated {
+            return Some(rel.strip_suffix(".md").unwrap_or(&rel).to_owned());
+        }
+    }
+    None
 }
 
 fn walk_dir(

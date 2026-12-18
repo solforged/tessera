@@ -230,9 +230,9 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Run a fast-path agent harness lifecycle hook (`agy` or `claude`)
+    /// Run a fast-path agent harness lifecycle hook (`agy`, `claude`, or `hermes`)
     Hook {
-        /// Target harness (`agy` or `claude`)
+        /// Target harness (`agy`, `claude`, or `hermes`)
         target: String,
     },
     /// Sync the default-space wiki Git repository with a remote
@@ -853,7 +853,7 @@ impl ExecCtx {
 }
 
 fn main() -> ExitCode {
-    // Fast synchronous path for `wiki` argv0 compatibility and `hook <agy|claude>` without starting Tokio.
+    // Fast synchronous path for `wiki` argv0 compatibility and `hook <agy|claude|hermes>` without starting Tokio.
     let raw_args: Vec<String> = std::env::args().collect();
     let invoked_as_wiki = raw_args
         .first()

@@ -1,0 +1,6 @@
+name: memory-wiki
+version: 0.2.0
+description: "The user's memory-wiki (via Tessera): now.md in the system prompt, recall of entries a prompt names, and wiki/wiki_capture tools over the default space."
+kind: exclusive
+hooks:
+  - pre_tool_call

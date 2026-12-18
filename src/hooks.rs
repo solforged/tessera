@@ -1,10 +1,14 @@
-//! Fast-path lifecycle hook adapters for Antigravity CLI (`agy`) and Claude Code (`claude`).
+//! Fast-path lifecycle hook adapters for Antigravity CLI (`agy`), Claude Code (`claude`),
+//! and Hermes Agent (`hermes`).
 //!
 //! Runs directly against disk with zero daemon startup:
-//! - `SessionStart`: injects default-space `now.md` and records workspace cwd.
-//! - `PreInvocation` (`agy`) / `UserPromptSubmit` (`claude`): deduplicated lexical recall.
-//! - `PreToolUse`: blocks private-area references and human-only `verify`/`review` commands,
-//!   and auto-approves clean read-only default-space `wiki` and `tessera` commands.
+//! - `SessionStart` (`agy`, `claude`) / `system_prompt` (`hermes`): injects default-space `now.md`
+//!   and the user profile pointer (plus any stalled sync-conflict notice), and records cwd.
+//! - `PreInvocation` (`agy`) / `UserPromptSubmit` (`claude`) / `prefetch` (`hermes`):
+//!   deduplicated lexical recall.
+//! - `PreToolUse` / `pre_tool_call`: blocks private-area references and human-only
+//!   `verify`/`review` commands, and auto-approves clean read-only default-space `wiki` and
+//!   `tessera` commands (`agy`, `claude`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::areas::is_mounted;
 use crate::config::{AppConfig, home_dir, shared_wiki_cache_dir};
-use crate::okf::scan_okf_area;
+use crate::git_sync::load_sync_state;
+use crate::okf::{find_profile_id, scan_okf_area};
 use crate::policy::{
     PrivateGuardCtx, is_safe_read_only_command, private_reference, runs_verify, tool_guard_text,
 };
@@ -121,6 +126,35 @@ fn clear_recalled(cache_dir: &Path, session_id: &str, cwd: &str, now_ms: i64) {
     save_hook_session(cache_dir, session_id, &mut state, now_ms);
 }
 
+fn session_context(cfg: &AppConfig, cache_dir: &Path, now_ms: i64, tools_mode: bool) -> String {
+    if !cfg.wiki_root.exists() {
+        return String::new();
+    }
+    let pages = read_now(cfg, &["default".into()], now_ms).unwrap_or_default();
+    let profile = find_profile_id(&cfg.wiki_root, &cfg.private_areas);
+    let mut text = format_now_context(&pages, tools_mode, profile.as_deref());
+    if cfg.wiki_root.join(".git").exists()
+        && let Some(parent) = cache_dir.parent()
+    {
+        let sync = load_sync_state(&parent.join("sync"));
+        if sync.last_status.as_deref() == Some("conflict") {
+            let files = if sync.conflicts.is_empty() {
+                "the wiki repository".to_owned()
+            } else {
+                sync.conflicts.join(", ")
+            };
+            let notice = format!(
+                "Note: memory-wiki Git sync is stalled on a merge conflict in {files}; run `wiki sync status` to inspect."
+            );
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&notice);
+        }
+    }
+    text
+}
+
 fn recall_for_prompt(
     cfg: &AppConfig,
     prompt: &str,
@@ -128,7 +162,7 @@ fn recall_for_prompt(
     cache_dir: &Path,
     cwd: &str,
     now_ms: i64,
-) -> Option<(String, String)> {
+) -> Option<(String, String, usize)> {
     if prompt.trim().is_empty() || !cfg.wiki_root.exists() {
         return None;
     }
@@ -159,7 +193,11 @@ fn recall_for_prompt(
         state.cwd = cwd.trim().to_owned();
     }
     save_hook_session(cache_dir, session_id, &mut state, now_ms);
-    Some((format_recall(&fresh), format_recall_markdown(&fresh)))
+    Some((
+        format_recall(&fresh),
+        format_recall_markdown(&fresh),
+        fresh.len(),
+    ))
 }
 
 fn check_tool_guard(
@@ -234,11 +272,7 @@ pub fn handle_agy_hook(
             {
                 record_session_cwd(cache_dir, conv_id, session_cwd, now_ms);
             }
-            if !cfg.wiki_root.exists() {
-                return json!({});
-            }
-            let pages = read_now(cfg, &["default".into()], now_ms).unwrap_or_default();
-            let text = format_now_context(&pages, false);
+            let text = session_context(cfg, cache_dir, now_ms, false);
             if text.is_empty() {
                 json!({})
             } else {
@@ -261,7 +295,7 @@ pub fn handle_agy_hook(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             match recall_for_prompt(cfg, prompt, session_id, cache_dir, session_cwd, now_ms) {
-                Some((text, markdown)) => json!({
+                Some((text, markdown, _)) => json!({
                     "injectSteps": [{
                         "systemMessage": {
                             "systemMessage": text,
@@ -333,11 +367,7 @@ pub fn handle_claude_hook(
             ) {
                 clear_recalled(cache_dir, session_id, cwd, now_ms);
             }
-            if !cfg.wiki_root.exists() {
-                return json!({});
-            }
-            let pages = read_now(cfg, &["default".into()], now_ms).unwrap_or_default();
-            let text = format_now_context(&pages, false);
+            let text = session_context(cfg, cache_dir, now_ms, false);
             if text.is_empty() {
                 json!({})
             } else {
@@ -352,7 +382,7 @@ pub fn handle_claude_hook(
         "UserPromptSubmit" => {
             let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
             match recall_for_prompt(cfg, prompt, session_id, cache_dir, cwd, now_ms) {
-                Some((text, _)) => json!({
+                Some((text, _, _)) => json!({
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
                         "additionalContext": text
@@ -401,11 +431,71 @@ pub fn handle_claude_hook(
     }
 }
 
-/// Top-level stdin->stdout hook runner for `tessera hook <agy|claude>` and `wiki hook <agy|claude>`.
+/// Hermes Agent memory-provider hook handler (`hermes/__init__.py`).
+///
+/// Events:
+/// - `system_prompt` -> `{ context }` (`now.md` and profile pointer, naming `wiki`/`wiki_capture`).
+/// - `prefetch` (`prompt`, `session_id`) -> `{ context, count }` for entries not yet recalled.
+/// - `pre_tool_call` (`tool_name`, `args`, `cwd`) -> `{ action: "block", message }` when denied.
+pub fn handle_hermes_hook(
+    payload: &Value,
+    cfg: &AppConfig,
+    cache_dir: &Path,
+    home: &Path,
+    now_ms: i64,
+) -> Value {
+    let event = payload.get("event").and_then(Value::as_str).unwrap_or("");
+    match event {
+        "system_prompt" => {
+            let text = session_context(cfg, cache_dir, now_ms, true);
+            if text.is_empty() {
+                json!({})
+            } else {
+                json!({ "context": text })
+            }
+        }
+        "prefetch" => {
+            let raw_sid = payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let session_id = format!("hermes-{raw_sid}");
+            let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
+            match recall_for_prompt(cfg, prompt, &session_id, cache_dir, "", now_ms) {
+                Some((text, _, count)) => json!({ "context": text, "count": count }),
+                None => json!({}),
+            }
+        }
+        "pre_tool_call" => {
+            let tool_name = payload
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let args = payload.get("args").cloned().unwrap_or_else(|| json!({}));
+            let fallback_cwd = std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let cwd = payload
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&fallback_cwd);
+            match check_tool_guard(cfg, tool_name, &args, cwd, home) {
+                Some(reason) => json!({ "action": "block", "message": reason }),
+                None => json!({}),
+            }
+        }
+        _ => json!({}),
+    }
+}
+
+/// Top-level stdin->stdout hook runner for `tessera hook <agy|claude|hermes>`
+/// and `wiki hook <agy|claude|hermes>`.
 pub fn run_hook_stdio(target: &str, root_override: Option<&Path>) -> crate::error::Result<String> {
-    if target != "agy" && target != "claude" {
+    if !matches!(target, "agy" | "claude" | "hermes") {
         return Err(crate::error::validation(
-            "hook expects \"agy\" or \"claude\"",
+            "hook expects \"agy\", \"claude\", or \"hermes\"",
         ));
     }
     use std::io::Read;
@@ -423,10 +513,10 @@ pub fn run_hook_stdio(target: &str, root_override: Option<&Path>) -> crate::erro
     let cache_dir = hook_cache_dir();
     let home = home_dir();
     let now_ms = Timestamp::now().as_millisecond();
-    let out = if target == "agy" {
-        handle_agy_hook(&payload, &cfg, &cache_dir, &home, now_ms)
-    } else {
-        handle_claude_hook(&payload, &cfg, &cache_dir, &home, now_ms)
+    let out = match target {
+        "agy" => handle_agy_hook(&payload, &cfg, &cache_dir, &home, now_ms),
+        "claude" => handle_claude_hook(&payload, &cfg, &cache_dir, &home, now_ms),
+        _ => handle_hermes_hook(&payload, &cfg, &cache_dir, &home, now_ms),
     };
     Ok(serde_json::to_string(&out)?)
 }
@@ -543,5 +633,107 @@ mod tests {
             allow_ro["hookSpecificOutput"]["permissionDecision"],
             "allow"
         );
+    }
+
+    #[test]
+    fn hermes_hook_injects_profile_and_conflict_recalls_once_and_blocks_terminal() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("wiki");
+        let cache = tmp.path().join("hooks");
+        init_wiki(&root, "human:admin", false).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("entities")).unwrap();
+        fs::write(
+            root.join("entities/ada.md"),
+            "---\ntype: Entity\ntitle: Ada\ndescription: The user.\nx-memory-wiki-profile: true\nstatus: draft\n---\n",
+        )
+        .unwrap();
+        let cfg = AppConfig::from_paths(root.clone(), tmp.path().join("tessera-cache")).unwrap();
+        write_now(&cfg, "default", "* Focus item.", None, false, None, false).unwrap();
+        capture(
+            &cfg,
+            CaptureRequest {
+                by: "hermes/test".into(),
+                entry_type: Some("Concept".into()),
+                title: Some("PRR".into()),
+                description: Some("Launch gate.".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+        let now_ms = Timestamp::now().as_millisecond();
+        crate::git_sync::save_sync_state(
+            &tmp.path().join("sync"),
+            &crate::git_sync::GitSyncState {
+                last_status: Some("conflict".into()),
+                conflicts: vec!["now.md".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let start = handle_hermes_hook(
+            &json!({ "event": "system_prompt" }),
+            &cfg,
+            &cache,
+            tmp.path(),
+            now_ms,
+        );
+        let ctx = start["context"].as_str().unwrap();
+        assert!(ctx.contains("Focus item."));
+        assert!(ctx.contains("entities/ada"));
+        assert!(ctx.contains("`wiki_capture`"));
+        assert!(ctx.contains("merge conflict in now.md"));
+
+        let first = handle_hermes_hook(
+            &json!({ "event": "prefetch", "session_id": "s1", "prompt": "Check PRR" }),
+            &cfg,
+            &cache,
+            tmp.path(),
+            now_ms,
+        );
+        assert_eq!(first["count"], 1);
+        assert!(first["context"].as_str().unwrap().contains("Launch gate."));
+
+        let second = handle_hermes_hook(
+            &json!({ "event": "prefetch", "session_id": "s1", "prompt": "PRR again" }),
+            &cfg,
+            &cache,
+            tmp.path(),
+            now_ms,
+        );
+        assert!(second.as_object().unwrap().is_empty());
+
+        let blocked_verify = handle_hermes_hook(
+            &json!({
+                "event": "pre_tool_call",
+                "tool_name": "terminal",
+                "args": { "command": "wiki verify concepts/prr" },
+                "cwd": "/tmp"
+            }),
+            &cfg,
+            &cache,
+            tmp.path(),
+            now_ms,
+        );
+        assert_eq!(blocked_verify["action"], "block");
+
+        let blocked_private = handle_hermes_hook(
+            &json!({
+                "event": "pre_tool_call",
+                "tool_name": "execute_code",
+                "args": { "code": format!("open('{}/work/secret.md')", root.display()) },
+                "cwd": "/tmp"
+            }),
+            &cfg,
+            &cache,
+            tmp.path(),
+            now_ms,
+        );
+        assert_eq!(blocked_private["action"], "block");
+
+        assert!(run_hook_stdio("unknown", Some(&root)).is_err());
     }
 }

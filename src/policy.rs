@@ -66,6 +66,8 @@ const SHELL_TOOLS: &[&str] = &[
     "eval",
     "run_workflow",
     "PowerShell",
+    "terminal",
+    "execute_code",
 ];
 
 const FILE_EDIT_TOOLS: &[&str] = &[
@@ -79,6 +81,7 @@ const FILE_EDIT_TOOLS: &[&str] = &[
     "MultiEdit",
     "NotebookEdit",
     "write",
+    "patch",
 ];
 
 const FILE_BODY_KEYS: &[&str] = &[
@@ -101,7 +104,7 @@ const FILE_BODY_KEYS: &[&str] = &[
     "newText",
 ];
 
-const SEARCH_TOOLS: &[&str] = &["Grep", "grep", "grep_search"];
+const SEARCH_TOOLS: &[&str] = &["Grep", "grep", "grep_search", "search_files"];
 const SEARCH_BODY_KEYS: &[&str] = &["pattern", "Query"];
 
 pub fn contains_secret(text: &str) -> bool {

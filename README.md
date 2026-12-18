@@ -15,8 +15,8 @@ v0.3 Markdown wiki (`~/.local/share/memory-wiki`).
 - **Rebuildable local SQLite cache** (`$XDG_CACHE_HOME/tessera/index.db`) powers
   instant FTS5 search, backlinks, agendas, and FSRS scheduling.
 - **Harness hooks, Git sync, private areas, and 3-pillar dreaming** run from the
-  same binary: zero-daemon `agy`/`claude` hooks (`tessera hook`), an `omp/`
-  extension, Forgejo Git sync (`tessera sync`), encrypted private areas on macOS
+  same binary: zero-daemon `agy`/`claude`/`hermes` hooks (`tessera hook`), an `omp/`
+  extension, a Hermes Agent memory provider (`hermes/`), Git sync (`tessera sync`), encrypted private areas on macOS
   (`sparsebundle`) and Linux (`gocryptfs` + `age` bundles), and overnight
   multi-host `tessera dream` proposing draft wiki updates, follow-up tasks, and
   FSRS flashcards into Triage.
