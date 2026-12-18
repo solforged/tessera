@@ -27,6 +27,7 @@ v0.3 Markdown wiki (`~/.local/share/memory-wiki`).
   outside Tern.
 
 See [docs/design.md](docs/design.md) for the full architecture and delivery plan,
+[docs/operations.md](docs/operations.md) for setup, sync recovery, and releases,
 and [skills/tessera/SKILL.md](skills/tessera/SKILL.md) for agent usage.
 The earlier v1 block-outliner, Solid web client, and Tauri apps are preserved on
 the `archive/v1-outliner` branch and `v1-outliner-archive` tag.
