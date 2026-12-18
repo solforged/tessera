@@ -16,6 +16,9 @@ pub const CONFIG_FILE: &str = ".tessera.yml";
 pub const LOCAL_CONFIG_FILE: &str = ".tessera.local.yml";
 pub const VAULT_DIR: &str = ".vaults";
 pub const NOW_LIMIT: usize = 2000;
+pub const DEFAULT_SYNC_DEBOUNCE_SECS: u64 = 30;
+pub const DEFAULT_SYNC_MAX_WAIT_SECS: u64 = 180;
+pub const DEFAULT_STALE_PULL_SECS: u64 = 60;
 
 pub const DEFAULT_LOCAL_PROVIDERS: &[&str] = &["llama.cpp", "lm-studio", "ollama", "local"];
 
@@ -27,12 +30,35 @@ pub enum SecretSource {
     Command(Vec<String>),
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConfig {
     pub remote: Option<String>,
     pub username: SecretSource,
     pub password: Option<Vec<String>>,
     pub host: Option<String>,
+    pub autocommit: bool,
+    pub autocommit_source: Option<String>,
+    pub auto_push: bool,
+    pub debounce_secs: u64,
+    pub max_wait_secs: u64,
+    pub stale_pull_secs: u64,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            remote: None,
+            username: SecretSource::None,
+            password: None,
+            host: None,
+            autocommit: false,
+            autocommit_source: None,
+            auto_push: true,
+            debounce_secs: DEFAULT_SYNC_DEBOUNCE_SECS,
+            max_wait_secs: DEFAULT_SYNC_MAX_WAIT_SECS,
+            stale_pull_secs: DEFAULT_STALE_PULL_SECS,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,7 +182,10 @@ impl AppConfig {
             .unwrap_or_else(|| format!("human:{}", current_username()));
 
         let base_sync = parse_sync(get_map(&base, "sync"), None)?;
-        let sync = parse_sync(get_map(&local, "sync"), Some(&base_sync))?;
+        let mut sync = parse_sync(get_map(&local, "sync"), Some(&base_sync))?;
+        if let Some(flag) = env_bool("TESSERA_SYNC_AUTOCOMMIT") {
+            sync.autocommit = flag;
+        }
 
         let host = normalize_host(sync.host.as_deref().unwrap_or(&default_host_raw()));
 
@@ -539,6 +568,23 @@ fn string_field(map: &Mapping, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn bool_field(map: &Mapping, key: &str) -> Option<bool> {
+    map.get(Value::String(key.into())).and_then(Value::as_bool)
+}
+
+fn u64_field(map: &Mapping, key: &str) -> Option<u64> {
+    map.get(Value::String(key.into())).and_then(Value::as_u64)
+}
+
+fn env_bool(name: &str) -> Option<bool> {
+    let raw = env::var(name).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 fn usize_field(map: &Mapping, key: &str) -> Option<usize> {
     map.get(Value::String(key.into()))
         .and_then(Value::as_u64)
@@ -654,6 +700,26 @@ fn parse_sync(raw: Option<&Mapping>, inherited: Option<&SyncConfig>) -> Result<S
     }
     if let Some(h) = string_field(map, "host") {
         out.host = Some(normalize_host(&h));
+    }
+    if let Some(ac) = bool_field(map, "autocommit") {
+        out.autocommit = ac;
+    }
+    if let Some(src) = string_field(map, "autocommit_source") {
+        out.autocommit_source = Some(src);
+    }
+    if let Some(ap) = bool_field(map, "auto_push") {
+        out.auto_push = ap;
+    }
+    if let Some(d) = u64_field(map, "debounce_secs") {
+        out.debounce_secs = d.max(1);
+    }
+    if let Some(m) = u64_field(map, "max_wait_secs") {
+        out.max_wait_secs = m.max(out.debounce_secs);
+    } else if out.max_wait_secs < out.debounce_secs {
+        out.max_wait_secs = out.debounce_secs;
+    }
+    if let Some(s) = u64_field(map, "stale_pull_secs") {
+        out.stale_pull_secs = s;
     }
     Ok(out)
 }
@@ -787,5 +853,28 @@ dream:
             cfg.areas["personal"].sync.remote.as_deref(),
             Some("https://nas.local/dav")
         );
+        assert!(!cfg.sync.autocommit);
+        assert!(cfg.sync.auto_push);
+        assert_eq!(cfg.sync.debounce_secs, DEFAULT_SYNC_DEBOUNCE_SECS);
+        assert_eq!(cfg.sync.max_wait_secs, DEFAULT_SYNC_MAX_WAIT_SECS);
+        assert_eq!(cfg.sync.stale_pull_secs, DEFAULT_STALE_PULL_SECS);
+    }
+
+    #[test]
+    fn parses_git_sync_policy_and_clamps_windows() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(
+            tmp.path().join(CONFIG_FILE),
+            "sync:\n  autocommit: true\n  autocommit_source: mobile\n  auto_push: false\n  debounce_secs: 45\n  max_wait_secs: 20\n  stale_pull_secs: 0\n",
+        )
+        .unwrap();
+        let cfg =
+            AppConfig::from_paths(tmp.path().to_path_buf(), tmp.path().join("cache")).unwrap();
+        assert!(cfg.sync.autocommit);
+        assert_eq!(cfg.sync.autocommit_source.as_deref(), Some("mobile"));
+        assert!(!cfg.sync.auto_push);
+        assert_eq!(cfg.sync.debounce_secs, 45);
+        assert_eq!(cfg.sync.max_wait_secs, 45);
+        assert_eq!(cfg.sync.stale_pull_secs, 0);
     }
 }

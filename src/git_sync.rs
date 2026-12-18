@@ -3,17 +3,24 @@
 //! scheduling (macOS `launchd` and Linux `systemd --user` timers).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar;
-use crate::config::{AppConfig, home_dir, shared_cache_dir};
+use crate::config::{AppConfig, LOCAL_CONFIG_FILE, home_dir, shared_cache_dir};
+use crate::dream::harvest::load_dream_state;
 use crate::error::{Result, TesseraError, validation};
-use crate::lock::{WriteLock, git_cmd_unsigned};
+use crate::lock::{
+    WriteLock, git_cmd_unsigned, git_commit_files, is_auto_commit_message, with_auto_trailer,
+};
+use crate::policy;
 use crate::wiki_ops::render_indexes;
 
 pub const SYNC_LAUNCH_AGENT_LABEL: &str = "io.sowilo.tessera.sync";
@@ -21,12 +28,53 @@ pub const SYNC_SYSTEMD_UNIT: &str = "tessera-sync";
 const MANAGED_LAUNCH_AGENT_LABELS: &[&str] = &[SYNC_LAUNCH_AGENT_LABEL, "dev.mise.tessera-sync"];
 const MANAGED_SYSTEMD_TIMERS: &[&str] =
     &["tessera-sync.timer", "dev.mise.tessera-sync-timer.timer"];
-pub const DEFAULT_SYNC_INTERVAL: u64 = 600;
+pub const DEFAULT_SYNC_INTERVAL: u64 = 120;
 pub const DEFAULT_SYNC_THROTTLE: u64 = 15;
 const MAX_PUSH_RETRY_ATTEMPTS: usize = 3;
+const MAX_REBASE_COMMITS: usize = 16;
+
+const PROTECTED_TOP_LEVEL: &[&str] = &[
+    ".git",
+    ".wiki-write.lock",
+    ".vaults",
+    "personal",
+    "work",
+    LOCAL_CONFIG_FILE,
+];
 
 pub fn sync_cache_dir() -> PathBuf {
     shared_cache_dir().join("sync")
+}
+
+pub fn sync_cache_dir_for(cfg: &AppConfig, override_dir: Option<&Path>) -> PathBuf {
+    override_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cfg.cache_dir.join("sync"))
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncOptions {
+    pub remote: String,
+    pub pull_only: bool,
+    pub push_only: bool,
+    pub autocommit: bool,
+    pub autocommit_source: Option<String>,
+    pub coalesce: bool,
+    pub cache_dir_override: Option<PathBuf>,
+}
+
+impl Default for SyncOptions {
+    fn default() -> Self {
+        Self {
+            remote: "origin".into(),
+            pull_only: false,
+            push_only: false,
+            autocommit: false,
+            autocommit_source: None,
+            coalesce: true,
+            cache_dir_override: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -95,6 +143,10 @@ pub struct SyncOutcome {
     pub merge_mode: Option<String>,
     pub reindexed: bool,
     pub pushed: bool,
+    #[serde(default)]
+    pub autocommitted: bool,
+    #[serde(default)]
+    pub coalesced: usize,
 }
 
 /// Formats human-readable status lines for the last recorded sync run and any conflict/error.
@@ -239,20 +291,629 @@ fn rev_parse(dir: &Path, spec: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn dirty_lines(dir: &Path) -> Result<Vec<String>> {
-    let out = git_run(dir, &["status", "--porcelain"])?;
+fn is_lock_alive(cache_dir: &Path, name: &str) -> bool {
+    let lock_dir = cache_dir.join(name);
+    if !lock_dir.exists() {
+        return false;
+    }
+    let pid_file = lock_dir.join("pid");
+    fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(is_pid_alive)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingDebounce {
+    first_ms: i64,
+    last_ms: i64,
+}
+
+/// True when background auto-sync triggers are explicitly disabled via `TESSERA_NO_AUTO_SYNC`.
+pub fn is_auto_sync_disabled() -> bool {
+    env::var("TESSERA_NO_AUTO_SYNC").ok().is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// True when `remote` is configured on `root` (local-only, no network I/O).
+pub fn has_remote(root: &Path, remote: &str) -> bool {
+    root.join(".git").exists()
+        && git_run(root, &["remote", "get-url", remote])
+            .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+/// True when `root` has local commits ahead of `remote` (or uncommitted edits when `include_dirty`).
+pub fn has_local_changes(root: &Path, remote: &str, include_dirty: bool) -> bool {
+    if !is_repo_root(root) {
+        return false;
+    }
+    if include_dirty && dirty_lines(root).is_ok_and(|lines| !lines.is_empty()) {
+        return true;
+    }
+    let Some(branch) = current_branch(root) else {
+        return false;
+    };
+    if rev_parse(root, "HEAD").is_none() {
+        return false;
+    }
+    let remote_ref = format!("refs/remotes/{remote}/{branch}");
+    if rev_parse(root, &remote_ref).is_none() {
+        return true;
+    }
+    git_run(
+        root,
+        &["rev-list", "--count", &format!("{remote_ref}..HEAD")],
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .and_then(|out| {
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<usize>()
+            .ok()
+    })
+    .is_some_and(|n| n > 0)
+}
+
+fn spawn_detached_sync(cfg: &AppConfig, args: &[&str]) {
+    let Ok(exe) = env::current_exe() else {
+        return;
+    };
+    let mut cmd = Command::new(exe);
+    cmd.arg("--root")
+        .arg(&cfg.wiki_root)
+        .arg("--cache-dir")
+        .arg(&cfg.cache_dir)
+        .arg("--direct")
+        .args(args)
+        .env("TESSERA_DEFAULT_ONLY", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = cmd.spawn();
+}
+
+/// Records a local write and spawns a detached debounced sync worker if one is not already active.
+pub fn schedule_debounced_sync(cfg: &AppConfig, remote: &str) {
+    if !cfg.sync.auto_push || is_auto_sync_disabled() || !has_remote(&cfg.wiki_root, remote) {
+        return;
+    }
+    let sync_cache = sync_cache_dir_for(cfg, None);
+    let _ = fs::create_dir_all(&sync_cache);
+    let now_ms = Timestamp::now().as_millisecond();
+    let pending_path = sync_cache.join("pending.json");
+    let first_ms = fs::read_to_string(&pending_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<PendingDebounce>(&s).ok())
+        .filter(|p| p.first_ms <= now_ms)
+        .map_or(now_ms, |p| p.first_ms);
+    let pending = PendingDebounce {
+        first_ms,
+        last_ms: now_ms,
+    };
+    let tmp = sync_cache.join(format!("pending.json.tmp.{}", std::process::id()));
+    if let Ok(encoded) = serde_json::to_string(&pending)
+        && fs::write(&tmp, encoded).is_ok()
+    {
+        let _ = fs::rename(&tmp, &pending_path);
+    }
+    if !is_lock_alive(&sync_cache, "debounce.lock") {
+        spawn_detached_sync(cfg, &["sync", "run", "--remote", remote, "--debounced"]);
+    }
+}
+
+/// Spawns an immediate detached sync when auto-push is enabled and `remote` is configured.
+pub fn trigger_sync_now(cfg: &AppConfig, remote: &str) {
+    if !cfg.sync.auto_push || is_auto_sync_disabled() || !has_remote(&cfg.wiki_root, remote) {
+        return;
+    }
+    spawn_detached_sync(cfg, &["sync", "run", "--remote", remote]);
+}
+
+/// Waits until the debounced quiet window (or `max_wait_secs` ceiling) elapses.
+/// Returns `Ok(false)` when another debounce worker already owns the wait.
+pub fn wait_for_debounce(cfg: &AppConfig, cache_dir_override: Option<&Path>) -> Result<bool> {
+    let sync_cache = sync_cache_dir_for(cfg, cache_dir_override);
+    let Some(_guard) = try_acquire_lock(&sync_cache, "debounce.lock")? else {
+        return Ok(false);
+    };
+    let pending_path = sync_cache.join("pending.json");
+    let debounce_ms = (cfg.sync.debounce_secs as i64).saturating_mul(1000);
+    let max_wait_ms =
+        (cfg.sync.max_wait_secs.max(cfg.sync.debounce_secs) as i64).saturating_mul(1000);
+    while let Some(pending) = fs::read_to_string(&pending_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<PendingDebounce>(&s).ok())
+    {
+        let now_ms = Timestamp::now().as_millisecond();
+        let target = pending
+            .last_ms
+            .saturating_add(debounce_ms)
+            .min(pending.first_ms.saturating_add(max_wait_ms));
+        if now_ms >= target {
+            let _ = fs::remove_file(&pending_path);
+            break;
+        }
+        thread::sleep(Duration::from_millis((target - now_ms) as u64));
+    }
+    Ok(true)
+}
+
+/// Spawns a non-blocking detached `sync run --pull` if the last sync is older than `stale_pull_secs`.
+pub fn trigger_stale_pull(cfg: &AppConfig, sync_cache: &Path, now_ms: i64) {
+    if cfg.sync.stale_pull_secs == 0
+        || is_auto_sync_disabled()
+        || !has_remote(&cfg.wiki_root, "origin")
+        || is_lock_alive(sync_cache, "sync.lock")
+    {
+        return;
+    }
+    let stale_ms = (cfg.sync.stale_pull_secs as i64).saturating_mul(1000);
+    let state = load_sync_state(sync_cache);
+    if let Some(last_raw) = state.last_run_at.as_deref()
+        && let Ok(ts) = last_raw.parse::<Timestamp>()
+        && now_ms.saturating_sub(ts.as_millisecond()) < stale_ms
+    {
+        return;
+    }
+    let stamp_path = sync_cache.join("pull-trigger.ms");
+    if let Some(prev_ms) = fs::read_to_string(&stamp_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        && now_ms.saturating_sub(prev_ms) < stale_ms
+    {
+        return;
+    }
+    let _ = fs::create_dir_all(sync_cache);
+    let tmp = sync_cache.join(format!("pull-trigger.ms.tmp.{}", std::process::id()));
+    if fs::write(&tmp, format!("{now_ms}\n")).is_ok() {
+        let _ = fs::rename(&tmp, &stamp_path);
+    }
+    spawn_detached_sync(cfg, &["sync", "run", "--pull"]);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DirtyEntry {
+    x: char,
+    y: char,
+    path: String,
+    orig_path: Option<String>,
+}
+
+impl DirtyEntry {
+    fn is_unmerged(&self) -> bool {
+        self.x == 'U'
+            || self.y == 'U'
+            || (self.x == 'A' && self.y == 'A')
+            || (self.x == 'D' && self.y == 'D')
+    }
+
+    fn is_deleted(&self) -> bool {
+        self.y == 'D' || (self.x == 'D' && self.y == ' ')
+    }
+}
+
+fn parse_porcelain_z(raw: &[u8]) -> Vec<DirtyEntry> {
+    let mut parts = raw.split(|&b| b == 0).peekable();
+    let mut out = Vec::new();
+    while let Some(chunk) = parts.next() {
+        if chunk.len() < 4 || chunk[2] != b' ' {
+            continue;
+        }
+        let x = chunk[0] as char;
+        let y = chunk[1] as char;
+        let path = String::from_utf8_lossy(&chunk[3..]).into_owned();
+        let orig_path = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            parts
+                .next()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+        } else {
+            None
+        };
+        if path == ".wiki-write.lock" || path.starts_with(".wiki-write.lock/") {
+            continue;
+        }
+        out.push(DirtyEntry {
+            x,
+            y,
+            path,
+            orig_path,
+        });
+    }
+    out
+}
+
+fn dirty_entries(dir: &Path) -> Result<Vec<DirtyEntry>> {
+    let out = git_run(dir, &["status", "--porcelain", "-uall", "-z"])?;
     if !out.status.success() {
         return Err(TesseraError::Git(
             String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         ));
     }
-    let lines = String::from_utf8_lossy(&out.stdout)
+    Ok(parse_porcelain_z(&out.stdout))
+}
+
+fn is_protected_path(cfg: &AppConfig, rel: &str) -> bool {
+    let first = rel.split('/').next().unwrap_or("");
+    PROTECTED_TOP_LEVEL.contains(&first) || cfg.private_areas.contains(first)
+}
+
+fn path_label(rel: &str) -> String {
+    for prefix in [
+        "concepts/",
+        "entities/",
+        "projects/",
+        "investigations/",
+        "sources/",
+    ] {
+        if rel.starts_with(prefix)
+            && let Some(stripped) = rel.strip_suffix(".md")
+        {
+            return stripped.to_owned();
+        }
+    }
+    if rel.starts_with("tasks/") {
+        return "tasks".into();
+    }
+    if rel.starts_with("cards/") {
+        return "cards".into();
+    }
+    if rel.starts_with(".tessera/events/") {
+        return "events".into();
+    }
+    rel.to_owned()
+}
+
+fn summarize_targets(paths: &[String]) -> String {
+    let primary: Vec<&String> = paths.iter().filter(|p| !is_generated_path(p)).collect();
+    let chosen: Vec<&str> = if primary.is_empty() {
+        paths.iter().map(String::as_str).collect()
+    } else {
+        primary.into_iter().map(String::as_str).collect()
+    };
+    let mut labels = Vec::new();
+    let mut seen = BTreeSet::new();
+    for rel in chosen {
+        let label = path_label(rel);
+        if seen.insert(label.clone()) {
+            labels.push(label);
+        }
+    }
+    match labels.len() {
+        0 => "wiki".into(),
+        1 => labels[0].clone(),
+        2..=3 => labels.join(", "),
+        n => format!("{} and {} more", labels[0], n - 1),
+    }
+}
+
+fn format_autocommit_message(paths: &[String], source: Option<&str>) -> String {
+    let summary = summarize_targets(paths);
+    let suffix = source
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    let mut msg = format!("Edit {summary}{suffix}");
+    let listed: Vec<&String> = paths.iter().filter(|p| !is_generated_path(p)).collect();
+    if listed.len() > 3 {
+        msg.push('\n');
+        for p in listed {
+            msg.push_str(&format!("\n- {p}"));
+        }
+    }
+    msg
+}
+
+fn format_coalesced_message(subjects: &[String], paths: &[String]) -> String {
+    let mut unique = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in subjects {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "Rebuild the index" {
+            continue;
+        }
+        if seen.insert(trimmed.to_owned()) {
+            unique.push(trimmed.to_owned());
+        }
+    }
+    if unique.is_empty() {
+        return with_auto_trailer("Rebuild the index");
+    }
+    if unique.len() == 1 {
+        return with_auto_trailer(&unique[0]);
+    }
+    if unique.len() == 2 && unique[0].len() + unique[1].len() + 2 <= 72 {
+        return with_auto_trailer(&format!("{}; {}", unique[0], unique[1]));
+    }
+    let mut msg = format!("Update {}\n", summarize_targets(paths));
+    for subject in &unique {
+        msg.push_str(&format!("\n- {subject}"));
+    }
+    with_auto_trailer(&msg)
+}
+
+fn autocommit_dirty_tree(cfg: &AppConfig, source: Option<&str>) -> Result<(bool, bool)> {
+    let root = &cfg.wiki_root;
+    let _wlock = WriteLock::acquire(root)?;
+    let entries = dirty_entries(root)?;
+    if entries.is_empty() {
+        return Ok((false, false));
+    }
+    for entry in &entries {
+        if entry.is_unmerged() {
+            return Err(TesseraError::Git(format!(
+                "refusing to autocommit unresolved conflict in {}",
+                entry.path
+            )));
+        }
+        if is_protected_path(cfg, &entry.path)
+            || entry
+                .orig_path
+                .as_deref()
+                .is_some_and(|p| is_protected_path(cfg, p))
+        {
+            return Err(TesseraError::Policy(format!(
+                "refusing to autocommit protected path {}",
+                entry.path
+            )));
+        }
+        if !entry.is_deleted() {
+            let abs = root.join(&entry.path);
+            if let Ok(bytes) = fs::read(&abs)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+                && policy::contains_secret(text)
+            {
+                return Err(TesseraError::Policy(format!(
+                    "refusing to autocommit {}: potential secret detected",
+                    entry.path
+                )));
+            }
+        }
+    }
+
+    let mut commit_rels = BTreeSet::new();
+    let mut summary_rels = Vec::new();
+    for entry in &entries {
+        commit_rels.insert(entry.path.clone());
+        summary_rels.push(entry.path.clone());
+        if let Some(orig) = &entry.orig_path {
+            commit_rels.insert(orig.clone());
+        }
+    }
+    let mut wrote_indexes = false;
+    if commit_rels.iter().any(|p| !is_generated_path(p)) {
+        for abs in write_changed_indexes(cfg)? {
+            let rel = abs
+                .strip_prefix(root)
+                .unwrap_or(&abs)
+                .to_string_lossy()
+                .replace('\\', "/");
+            commit_rels.insert(rel);
+            wrote_indexes = true;
+        }
+    }
+
+    let msg = format_autocommit_message(&summary_rels, source);
+    let abs_paths: Vec<PathBuf> = commit_rels.iter().map(|r| root.join(r)).collect();
+    let committed = git_commit_files(root, &abs_paths, &msg)?;
+    Ok((committed, committed && wrote_indexes))
+}
+
+fn protected_dream_commits(sync_cache: &Path) -> BTreeSet<String> {
+    let Some(dream_dir) = sync_cache.parent().map(|p| p.join("dream")) else {
+        return BTreeSet::new();
+    };
+    load_dream_state(&dream_dir)
+        .runs
+        .into_iter()
+        .filter(|r| !r.reverted)
+        .flat_map(|r| r.commits)
+        .collect()
+}
+
+fn commit_field(root: &Path, sha: &str, fmt: &str) -> Option<String> {
+    let out = git_run(root, &["log", "-1", &format!("--format={fmt}"), sha]).ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Squashes contiguous unpushed `Tessera-Auto: true` commits immediately below `HEAD`
+/// into one commit, stopping at merge commits, manual commits, or protected dream SHAs.
+fn coalesce_unpushed_auto_commits(
+    root: &Path,
+    remote_sha: &str,
+    protected: &BTreeSet<String>,
+) -> Result<usize> {
+    let Some(orig_head) = rev_parse(root, "HEAD") else {
+        return Ok(0);
+    };
+    if orig_head == remote_sha {
+        return Ok(0);
+    }
+    let out = git_run(
+        root,
+        &["rev-list", "--parents", &format!("{remote_sha}..HEAD")],
+    )?;
+    if !out.status.success() {
+        return Ok(0);
+    }
+    let mut run: Vec<(String, String)> = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 {
+            break;
+        }
+        let (sha, parent) = (parts[0], parts[1]);
+        if protected.contains(sha) {
+            break;
+        }
+        let Some(body) = commit_field(root, sha, "%B") else {
+            break;
+        };
+        if !is_auto_commit_message(&body) {
+            break;
+        }
+        run.push((sha.to_owned(), parent.to_owned()));
+    }
+    if run.len() < 2 {
+        return Ok(0);
+    }
+    let squash_base = run.last().expect("non-empty run").1.clone();
+    // Skip squashing if the burst cancels out to an empty net diff (e.g. write + undo).
+    let net_diff = git_run(root, &["diff", "--quiet", &squash_base, "HEAD"])?;
+    if net_diff.status.success() {
+        return Ok(0);
+    }
+
+    let mut subjects = Vec::with_capacity(run.len());
+    for (sha, _) in run.iter().rev() {
+        if let Some(subj) = commit_field(root, sha, "%s") {
+            subjects.push(subj.trim().to_owned());
+        }
+    }
+    let names_out = git_run(root, &["diff", "--name-only", &squash_base, "HEAD"])?;
+    let paths: Vec<String> = String::from_utf8_lossy(&names_out.stdout)
         .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.is_empty() && !l.trim_start().starts_with("?? .wiki-write.lock"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
-    Ok(lines)
+    let msg = format_coalesced_message(&subjects, &paths);
+
+    let reset = git_run(root, &["reset", "--soft", &squash_base])?;
+    if !reset.status.success() {
+        return Err(TesseraError::Git(
+            String::from_utf8_lossy(&reset.stderr).trim().to_owned(),
+        ));
+    }
+    let commit = git_cmd_unsigned(root)
+        .args(["commit", "--quiet", "-m", &msg])
+        .output()?;
+    if !commit.status.success() {
+        let _ = git_run(root, &["reset", "--soft", &orig_head]);
+        return Err(TesseraError::Git(
+            String::from_utf8_lossy(&commit.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(run.len())
+}
+
+#[derive(Debug)]
+enum RebaseOutcome {
+    Rebased,
+    RebasedAuto,
+    Conflict(Vec<String>),
+    NotEligible,
+}
+
+fn unmerged_paths(root: &Path) -> Result<Vec<String>> {
+    let out = git_run(root, &["diff", "--name-only", "--diff-filter=U"])?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn count_rebase_eligible_commits(
+    root: &Path,
+    remote_sha: &str,
+    protected: &BTreeSet<String>,
+) -> Option<usize> {
+    let out = git_run(
+        root,
+        &["rev-list", "--parents", &format!("{remote_sha}..HEAD")],
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut count = 0usize;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 || protected.contains(parts[0]) {
+            return None;
+        }
+        let body = commit_field(root, parts[0], "%B")?;
+        if !is_auto_commit_message(&body) {
+            return None;
+        }
+        count += 1;
+        if count > MAX_REBASE_COMMITS {
+            return None;
+        }
+    }
+    (count > 0).then_some(count)
+}
+
+fn try_rebase_auto_commits(
+    cfg: &AppConfig,
+    remote_sha: &str,
+    remote_ref: &str,
+    protected: &BTreeSet<String>,
+) -> Result<RebaseOutcome> {
+    let root = &cfg.wiki_root;
+    let Some(count) = count_rebase_eligible_commits(root, remote_sha, protected) else {
+        return Ok(RebaseOutcome::NotEligible);
+    };
+    let mut step = git_cmd_unsigned(root)
+        .args(["rebase", "--quiet", remote_ref])
+        .output()?;
+    if step.status.success() {
+        return Ok(RebaseOutcome::Rebased);
+    }
+    for _ in 0..(count + 4) {
+        let unmerged = unmerged_paths(root)?;
+        if !unmerged.is_empty() {
+            if !stage_resolved_generated_conflicts(cfg, &unmerged)? {
+                let _ = git_run(root, &["rebase", "--abort"]);
+                return Ok(RebaseOutcome::Conflict(unmerged));
+            }
+            step = git_cmd_unsigned(root)
+                .env("GIT_EDITOR", "true")
+                .args(["rebase", "--continue"])
+                .output()?;
+            if step.status.success() {
+                return Ok(RebaseOutcome::RebasedAuto);
+            }
+            continue;
+        }
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&step.stdout),
+            String::from_utf8_lossy(&step.stderr)
+        )
+        .to_ascii_lowercase();
+        if combined.contains("nothing to commit")
+            || combined.contains("empty")
+            || combined.contains("no changes")
+        {
+            step = git_cmd_unsigned(root).args(["rebase", "--skip"]).output()?;
+            if step.status.success() {
+                return Ok(RebaseOutcome::RebasedAuto);
+            }
+            continue;
+        }
+        let _ = git_run(root, &["rebase", "--abort"]);
+        return Ok(RebaseOutcome::NotEligible);
+    }
+    let _ = git_run(root, &["rebase", "--abort"]);
+    Ok(RebaseOutcome::NotEligible)
+}
+
+fn dirty_lines(dir: &Path) -> Result<Vec<String>> {
+    Ok(dirty_entries(dir)?
+        .into_iter()
+        .map(|e| format!("{}{} {}", e.x, e.y, e.path))
+        .collect())
 }
 
 /// Deterministically merges two OKF `log.md` files by `## YYYY-MM-DD` section
@@ -357,7 +1018,7 @@ fn write_changed_indexes(cfg: &AppConfig) -> Result<Vec<PathBuf>> {
     Ok(changed)
 }
 
-fn resolve_generated_conflicts(cfg: &AppConfig, unmerged: &[String]) -> Result<bool> {
+fn stage_resolved_generated_conflicts(cfg: &AppConfig, unmerged: &[String]) -> Result<bool> {
     if unmerged.is_empty() || !unmerged.iter().all(|p| is_generated_path(p)) {
         return Ok(false);
     }
@@ -401,7 +1062,7 @@ fn resolve_generated_conflicts(cfg: &AppConfig, unmerged: &[String]) -> Result<b
         }
     }
 
-    let mut add_args = vec!["add", "--"];
+    let mut add_args = vec!["add", "-A", "--"];
     for s in &to_stage {
         add_args.push(s.as_str());
     }
@@ -411,7 +1072,14 @@ fn resolve_generated_conflicts(cfg: &AppConfig, unmerged: &[String]) -> Result<b
             String::from_utf8_lossy(&add.stderr).trim().to_owned(),
         ));
     }
-    let commit = git_cmd_unsigned(root)
+    Ok(true)
+}
+
+fn resolve_generated_conflicts(cfg: &AppConfig, unmerged: &[String]) -> Result<bool> {
+    if !stage_resolved_generated_conflicts(cfg, unmerged)? {
+        return Ok(false);
+    }
+    let commit = git_cmd_unsigned(&cfg.wiki_root)
         .args(["commit", "--quiet", "--no-edit"])
         .output()?;
     if !commit.status.success() {
@@ -429,13 +1097,27 @@ pub fn sync_default(
     push_only: bool,
     cache_dir_override: Option<&Path>,
 ) -> Result<SyncOutcome> {
+    sync_with_options(
+        cfg,
+        &SyncOptions {
+            remote: remote.to_owned(),
+            pull_only,
+            push_only,
+            cache_dir_override: cache_dir_override.map(Path::to_path_buf),
+            ..SyncOptions::default()
+        },
+    )
+}
+
+pub fn sync_with_options(cfg: &AppConfig, opts: &SyncOptions) -> Result<SyncOutcome> {
+    let remote = opts.remote.as_str();
+    let pull_only = opts.pull_only;
+    let push_only = opts.push_only;
     if pull_only && push_only {
         return Err(validation("sync takes at most one of --pull or --push"));
     }
     let root = &cfg.wiki_root;
-    let cache_dir = cache_dir_override
-        .map(Path::to_path_buf)
-        .unwrap_or_else(sync_cache_dir);
+    let cache_dir = sync_cache_dir_for(cfg, opts.cache_dir_override.as_deref());
     let at = Timestamp::now().to_string();
 
     if !is_repo_root(root) {
@@ -476,6 +1158,8 @@ pub fn sync_default(
             merge_mode: None,
             reindexed: false,
             pushed: false,
+            autocommitted: false,
+            coalesced: 0,
         });
     };
 
@@ -485,42 +1169,62 @@ pub fn sync_default(
     state.remote_url = Some(remote_url.clone());
     state.branch = Some(branch.clone());
 
+    let mut autocommitted = false;
+    let mut reindexed = false;
     let dirty_before = dirty_lines(root)?;
     if !dirty_before.is_empty() {
-        let sample = dirty_before
-            .iter()
-            .take(5)
-            .map(|l| l.trim())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let reason = format!("working tree has uncommitted changes ({sample})");
-        state.last_status = Some("skipped".into());
-        state.last_reason = Some(reason.clone());
-        let _ = save_sync_state(&cache_dir, &state);
-        return Ok(SyncOutcome {
-            status: "skipped".into(),
-            reason: Some(reason),
-            at,
-            root: root.clone(),
-            remote: remote.to_owned(),
-            remote_url,
-            branch,
-            head_before: None,
-            head: None,
-            pulled: false,
-            merge_mode: None,
-            reindexed: false,
-            pushed: false,
-        });
+        if opts.autocommit {
+            match autocommit_dirty_tree(cfg, opts.autocommit_source.as_deref()) {
+                Ok((committed, wrote_indexes)) => {
+                    autocommitted = committed;
+                    reindexed = wrote_indexes;
+                }
+                Err(err) => {
+                    state.last_status = Some("error".into());
+                    state.last_error = Some(err.to_string());
+                    let _ = save_sync_state(&cache_dir, &state);
+                    return Err(err);
+                }
+            }
+        } else {
+            let sample = dirty_before
+                .iter()
+                .take(5)
+                .map(|l| l.trim())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let reason = format!("working tree has uncommitted changes ({sample})");
+            state.last_status = Some("skipped".into());
+            state.last_reason = Some(reason.clone());
+            let _ = save_sync_state(&cache_dir, &state);
+            return Ok(SyncOutcome {
+                status: "skipped".into(),
+                reason: Some(reason),
+                at,
+                root: root.clone(),
+                remote: remote.to_owned(),
+                remote_url,
+                branch,
+                head_before: None,
+                head: None,
+                pulled: false,
+                merge_mode: None,
+                reindexed: false,
+                pushed: false,
+                autocommitted: false,
+                coalesced: 0,
+            });
+        }
     }
 
+    let protected = protected_dream_commits(&cache_dir);
     let remote_ref = format!("refs/remotes/{remote}/{branch}");
     let mut head_before: Option<String> = None;
     let mut head_after = String::new();
     let mut pulled = false;
     let mut merge_mode: Option<String> = None;
-    let mut reindexed = false;
     let mut pushed = false;
+    let mut coalesced = 0usize;
 
     for attempt in 1..=MAX_PUSH_RETRY_ATTEMPTS {
         if !push_only {
@@ -560,15 +1264,29 @@ pub fn sync_default(
                     merge_mode,
                     reindexed,
                     pushed: false,
+                    autocommitted,
+                    coalesced,
                 });
             }
 
-            let cur_head = rev_parse(root, "HEAD")
+            let mut cur_head = rev_parse(root, "HEAD")
                 .ok_or_else(|| validation(format!("{} has no commits yet", root.display())))?;
             if head_before.is_none() {
                 head_before = Some(cur_head.clone());
             }
             remote_sha = rev_parse(root, &remote_ref);
+
+            if !pull_only
+                && opts.coalesce
+                && let Some(rsha) = remote_sha.as_deref()
+            {
+                let squashed = coalesce_unpushed_auto_commits(root, rsha, &protected)?;
+                if squashed > 0 {
+                    coalesced += squashed;
+                    cur_head = rev_parse(root, "HEAD").unwrap_or(cur_head);
+                }
+            }
+
             let mut this_pulled = false;
 
             if !push_only
@@ -592,44 +1310,66 @@ pub fn sync_default(
                         this_pulled = true;
                         merge_mode = Some("fast-forward".into());
                     } else {
-                        let merge = git_cmd_unsigned(root)
-                            .args([
-                                "merge",
-                                "--quiet",
-                                "--no-edit",
-                                "-m",
-                                &format!("Merge wiki changes from {remote}"),
-                                &remote_ref,
-                            ])
-                            .output()?;
-                        if merge.status.success() {
-                            this_pulled = true;
-                            merge_mode = Some("merge".into());
-                        } else {
-                            let unmerged_out =
-                                git_run(root, &["diff", "--name-only", "--diff-filter=U"])?;
-                            let unmerged: Vec<String> =
-                                String::from_utf8_lossy(&unmerged_out.stdout)
-                                    .lines()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_owned)
-                                    .collect();
-                            if resolve_generated_conflicts(cfg, &unmerged)? {
+                        let mut rebased = false;
+                        if opts.coalesce {
+                            match try_rebase_auto_commits(cfg, rsha, &remote_ref, &protected)? {
+                                RebaseOutcome::Rebased => {
+                                    this_pulled = true;
+                                    merge_mode = Some("rebase".into());
+                                    rebased = true;
+                                }
+                                RebaseOutcome::RebasedAuto => {
+                                    this_pulled = true;
+                                    merge_mode = Some("rebase-auto".into());
+                                    rebased = true;
+                                }
+                                RebaseOutcome::Conflict(unmerged) => {
+                                    let list = unmerged.join(", ");
+                                    let err = format!(
+                                        "merge conflicts in {list}; rebase aborted to keep the wiki clean. Resolve manually with: git -C {} merge {remote}/{branch}",
+                                        root.display()
+                                    );
+                                    state.last_status = Some("conflict".into());
+                                    state.last_error = Some(err.clone());
+                                    state.conflicts = unmerged;
+                                    let _ = save_sync_state(&cache_dir, &state);
+                                    return Err(TesseraError::Git(err));
+                                }
+                                RebaseOutcome::NotEligible => {}
+                            }
+                        }
+                        if !rebased {
+                            let merge = git_cmd_unsigned(root)
+                                .args([
+                                    "merge",
+                                    "--quiet",
+                                    "--no-edit",
+                                    "-m",
+                                    &format!("Merge wiki changes from {remote}"),
+                                    &remote_ref,
+                                ])
+                                .output()?;
+                            if merge.status.success() {
                                 this_pulled = true;
-                                merge_mode = Some("merge-auto".into());
+                                merge_mode = Some("merge".into());
                             } else {
-                                let _ = git_run(root, &["merge", "--abort"]);
-                                let list = unmerged.join(", ");
-                                let err = format!(
-                                    "merge conflicts in {list}; merge aborted to keep the wiki clean. Resolve manually with: git -C {} merge {remote}/{branch}",
-                                    root.display()
-                                );
-                                state.last_status = Some("conflict".into());
-                                state.last_error = Some(err.clone());
-                                state.conflicts = unmerged;
-                                let _ = save_sync_state(&cache_dir, &state);
-                                return Err(TesseraError::Git(err));
+                                let unmerged = unmerged_paths(root)?;
+                                if resolve_generated_conflicts(cfg, &unmerged)? {
+                                    this_pulled = true;
+                                    merge_mode = Some("merge-auto".into());
+                                } else {
+                                    let _ = git_run(root, &["merge", "--abort"]);
+                                    let list = unmerged.join(", ");
+                                    let err = format!(
+                                        "merge conflicts in {list}; merge aborted to keep the wiki clean. Resolve manually with: git -C {} merge {remote}/{branch}",
+                                        root.display()
+                                    );
+                                    state.last_status = Some("conflict".into());
+                                    state.last_error = Some(err.clone());
+                                    state.conflicts = unmerged;
+                                    let _ = save_sync_state(&cache_dir, &state);
+                                    return Err(TesseraError::Git(err));
+                                }
                             }
                         }
                     }
@@ -649,17 +1389,30 @@ pub fn sync_default(
                                 .replace('\\', "/")
                         })
                         .collect();
-                    let mut add_args = vec!["add", "--"];
+                    let mut add_args = vec!["add", "-A", "--"];
                     for r in &rels {
                         add_args.push(r.as_str());
                     }
                     let _ = git_run(root, &add_args)?;
-                    let mut cm = git_cmd_unsigned(root);
-                    cm.args(["commit", "--quiet", "-m", "Rebuild the index", "--"]);
-                    for r in &rels {
-                        cm.arg(r);
-                    }
-                    let cm_out = cm.output()?;
+                    let now_head = rev_parse(root, "HEAD");
+                    let can_amend = matches!(
+                        merge_mode.as_deref(),
+                        Some("rebase" | "rebase-auto" | "merge" | "merge-auto")
+                    ) && now_head.as_deref() != remote_sha.as_deref()
+                        && now_head.as_deref().is_some_and(|h| !protected.contains(h));
+                    let cm_out = if can_amend {
+                        git_cmd_unsigned(root)
+                            .args(["commit", "--quiet", "--amend", "--no-edit"])
+                            .output()?
+                    } else {
+                        let msg = with_auto_trailer("Rebuild the index");
+                        let mut cm = git_cmd_unsigned(root);
+                        cm.args(["commit", "--quiet", "-m", &msg, "--"]);
+                        for r in &rels {
+                            cm.arg(r);
+                        }
+                        cm.output()?
+                    };
                     if !cm_out.status.success() {
                         return Err(TesseraError::Git(
                             String::from_utf8_lossy(&cm_out.stderr).trim().to_owned(),
@@ -732,6 +1485,8 @@ pub fn sync_default(
         merge_mode,
         reindexed,
         pushed,
+        autocommitted,
+        coalesced,
     })
 }
 
@@ -741,9 +1496,7 @@ pub fn git_sync_status(
     cache_dir_override: Option<&Path>,
 ) -> Result<GitSyncStatus> {
     let root = &cfg.wiki_root;
-    let cache_dir = cache_dir_override
-        .map(Path::to_path_buf)
-        .unwrap_or_else(sync_cache_dir);
+    let cache_dir = sync_cache_dir_for(cfg, cache_dir_override);
     let is_repo = is_repo_root(root);
     let branch = if is_repo { current_branch(root) } else { None };
     let remote_url = if is_repo {
@@ -1290,5 +2043,267 @@ mod tests {
         assert!(marker.exists());
         assert!(b_root.join("concepts/alpha.md").exists());
         assert!(b_root.join("concepts/beta.md").exists());
+    }
+
+    #[test]
+    fn parses_porcelain_z_and_formats_commit_messages() {
+        let raw = b" M now.md\0R  concepts/new.md\0concepts/old.md\0?? .wiki-write.lock/pid\0?? concepts/my note.md\0 D entities/gone.md\0";
+        let entries = parse_porcelain_z(raw);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].path, "now.md");
+        assert_eq!(entries[1].path, "concepts/new.md");
+        assert_eq!(entries[1].orig_path.as_deref(), Some("concepts/old.md"));
+        assert_eq!(entries[2].path, "concepts/my note.md");
+        assert!(entries[3].is_deleted());
+
+        assert_eq!(
+            format_autocommit_message(
+                &["projects/homelab.md".into(), "index.md".into()],
+                Some("mobile")
+            ),
+            "Edit projects/homelab (mobile)"
+        );
+        let coalesced_same = format_coalesced_message(
+            &[
+                "Capture entities/codex-nas".into(),
+                "Capture entities/codex-nas".into(),
+            ],
+            &["entities/codex-nas.md".into()],
+        );
+        assert_eq!(
+            coalesced_same,
+            "Capture entities/codex-nas\n\nTessera-Auto: true"
+        );
+        let coalesced_many = format_coalesced_message(
+            &[
+                "Capture projects/a".into(),
+                "Capture projects/b".into(),
+                "Capture projects/c".into(),
+                "Rebuild the index".into(),
+            ],
+            &[
+                "projects/a.md".into(),
+                "projects/b.md".into(),
+                "projects/c.md".into(),
+                "index.md".into(),
+            ],
+        );
+        assert!(coalesced_many.starts_with("Update projects/a, projects/b, projects/c\n\n- "));
+        assert!(!coalesced_many.contains("Rebuild the index"));
+        assert!(is_auto_commit_message(&coalesced_many));
+    }
+
+    fn init_repo_with_bare(tmp: &Path, name: &str) -> (PathBuf, AppConfig) {
+        let bare = tmp.join("remote.git");
+        let root = tmp.join(name);
+        if !bare.exists() {
+            assert!(
+                Command::new("git")
+                    .args(["init", "--bare", "--quiet"])
+                    .arg(&bare)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            init_wiki(&root, "human:admin", true).unwrap();
+            assert!(
+                git_run(&root, &["remote", "add", "origin", bare.to_str().unwrap()])
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let cfg =
+                AppConfig::from_paths(root.clone(), tmp.join(format!("cache-{name}"))).unwrap();
+            sync_default(&cfg, "origin", false, false, None).unwrap();
+            return (root, cfg);
+        }
+        assert!(
+            Command::new("git")
+                .args(["clone", "--quiet"])
+                .arg(&bare)
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let cfg = AppConfig::from_paths(root.clone(), tmp.join(format!("cache-{name}"))).unwrap();
+        (root, cfg)
+    }
+
+    #[test]
+    fn autocommit_handles_add_delete_and_blocks_secrets() {
+        let tmp = TempDir::new().unwrap();
+        let (root, cfg) = init_repo_with_bare(tmp.path(), "a");
+
+        // Secret is rejected without committing or pushing.
+        fs::create_dir_all(root.join("concepts")).unwrap();
+        let note = root.join("concepts/oops.md");
+        let fake_secret = ["op://", "Private/wiki/password\n"].concat();
+        fs::write(&note, fake_secret).unwrap();
+        let err = sync_with_options(
+            &cfg,
+            &SyncOptions {
+                autocommit: true,
+                autocommit_source: Some("mobile".into()),
+                ..SyncOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("secret"));
+        fs::remove_file(&note).unwrap();
+
+        // Add a valid note, commit via autocommit, and verify subject + trailer + index update.
+        let valid = root.join("concepts/phone-note.md");
+        fs::write(
+            &valid,
+            "---\ntype: Concept\ntitle: Phone Note\ndescription: Added from Android.\nstatus: draft\n---\n\nHello.\n",
+        )
+        .unwrap();
+        let out = sync_with_options(
+            &cfg,
+            &SyncOptions {
+                autocommit: true,
+                autocommit_source: Some("mobile".into()),
+                ..SyncOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(out.autocommitted && out.reindexed && out.pushed);
+        assert_eq!(
+            commit_field(&root, "HEAD", "%s").unwrap().trim(),
+            "Edit concepts/phone-note (mobile)"
+        );
+        assert!(
+            fs::read_to_string(root.join("concepts/index.md"))
+                .unwrap()
+                .contains("Phone Note")
+        );
+
+        // Delete the note and verify autocommit stages and pushes the removal.
+        fs::remove_file(&valid).unwrap();
+        let del = sync_with_options(
+            &cfg,
+            &SyncOptions {
+                autocommit: true,
+                ..SyncOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(del.autocommitted && del.pushed);
+        assert!(dirty_entries(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn coalesces_unpushed_auto_commits_without_touching_manual_commits() {
+        let tmp = TempDir::new().unwrap();
+        let (root, cfg) = init_repo_with_bare(tmp.path(), "a");
+
+        // Manual commit (no Tessera-Auto trailer).
+        fs::write(root.join("NOTES.md"), "manual\n").unwrap();
+        assert!(
+            git_run(&root, &["add", "NOTES.md"])
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            git_cmd_unsigned(&root)
+                .args(["commit", "-m", "Add manual note"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let manual_sha = rev_parse(&root, "HEAD").unwrap();
+
+        // Three back-to-back automated captures.
+        for (i, desc) in ["v1.", "v2.", "v3."].iter().enumerate() {
+            capture(
+                &cfg,
+                CaptureRequest {
+                    by: "antigravity/test".into(),
+                    id: (i > 0).then(|| "concepts/burst".into()),
+                    entry_type: Some("Concept".into()),
+                    title: Some("Burst".into()),
+                    description: Some((*desc).into()),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        }
+
+        let out = sync_default(&cfg, "origin", false, false, None).unwrap();
+        assert!(out.pushed);
+        assert_eq!(out.coalesced, 3);
+        assert_eq!(rev_parse(&root, "HEAD~1").unwrap(), manual_sha);
+        assert_eq!(
+            commit_field(&root, "HEAD", "%s").unwrap().trim(),
+            "Capture concepts/burst"
+        );
+    }
+
+    #[test]
+    fn rebases_divergent_auto_commits_linearly_and_aborts_on_real_conflict() {
+        let tmp = TempDir::new().unwrap();
+        let (a_root, cfg_a) = init_repo_with_bare(tmp.path(), "a");
+        let (b_root, cfg_b) = init_repo_with_bare(tmp.path(), "b");
+
+        capture(
+            &cfg_a,
+            CaptureRequest {
+                by: "antigravity/test".into(),
+                entry_type: Some("Concept".into()),
+                title: Some("One".into()),
+                description: Some("First.".into()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        sync_default(&cfg_a, "origin", false, false, None).unwrap();
+
+        capture(
+            &cfg_b,
+            CaptureRequest {
+                by: "antigravity/test".into(),
+                entry_type: Some("Concept".into()),
+                title: Some("Two".into()),
+                description: Some("Second.".into()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        let out = sync_default(&cfg_b, "origin", false, false, None).unwrap();
+        assert_eq!(out.merge_mode.as_deref(), Some("rebase-auto"));
+        assert!(out.pushed);
+        // Strictly linear: init -> One -> Two (no merge commit, no extra index commit).
+        let parents = git_run(&b_root, &["rev-list", "--merges", "--count", "HEAD"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&parents.stdout).trim(), "0");
+        let count = git_run(&b_root, &["rev-list", "--count", "HEAD"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "3");
+
+        // Concurrent edit to the same line in now.md aborts cleanly.
+        sync_default(&cfg_a, "origin", true, false, None).unwrap();
+        fs::write(a_root.join("now.md"), "from a\n").unwrap();
+        sync_with_options(
+            &cfg_a,
+            &SyncOptions {
+                autocommit: true,
+                ..SyncOptions::default()
+            },
+        )
+        .unwrap();
+        fs::write(b_root.join("now.md"), "from b\n").unwrap();
+        let conflict = sync_with_options(
+            &cfg_b,
+            &SyncOptions {
+                autocommit: true,
+                ..SyncOptions::default()
+            },
+        );
+        assert!(conflict.is_err());
+        assert!(unmerged_paths(&b_root).unwrap().is_empty());
+        assert!(dirty_entries(&b_root).unwrap().is_empty());
     }
 }

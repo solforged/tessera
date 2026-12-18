@@ -20,13 +20,13 @@ use crate::calendar;
 use crate::config::AppConfig;
 use crate::error::{Result, TesseraError};
 use crate::fsrs::Grade;
+use crate::git_sync::{has_local_changes, schedule_debounced_sync, trigger_sync_now};
 use crate::index::{IndexDb, SummaryCounts, TaskFilter};
 use crate::ops::{
     self, CardAddRequest, OpContext, SourceAddRequest, TaskAddRequest, TaskSetRequest,
 };
 
 const FS_DEBOUNCE: Duration = Duration::from_millis(250);
-const GIT_FLUSH_DEBOUNCE: Duration = Duration::from_secs(5);
 const STARTUP_POLL_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +157,31 @@ pub enum DaemonRequest {
     Undo,
 }
 
+impl DaemonRequest {
+    /// True when the request may mutate durable files on disk.
+    pub const fn is_mutation(&self) -> bool {
+        !matches!(
+            self,
+            Self::Ping
+                | Self::Shutdown
+                | Self::Status
+                | Self::Reindex
+                | Self::FlushGit
+                | Self::Subscribe
+                | Self::Agenda { .. }
+                | Self::TaskList { .. }
+                | Self::CardList { .. }
+                | Self::CardStats { .. }
+                | Self::CardUnitDetail { .. }
+                | Self::WikiLookup { .. }
+                | Self::WikiSearch { .. }
+                | Self::WikiList { .. }
+                | Self::WikiShow { .. }
+                | Self::TriageList
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DaemonResponse {
@@ -230,6 +255,21 @@ impl DaemonState {
         self.git_flush_needed.store(false, Ordering::SeqCst);
         ops::flush_host_events_git(&self.cfg, &self.area)
     }
+
+    fn event_flush_delay(&self) -> Duration {
+        Duration::from_secs((self.cfg.sync.debounce_secs / 2).clamp(5, 15))
+    }
+
+    fn maybe_schedule_sync(&self, immediate: bool) {
+        if !self.commit_git || self.area != "default" {
+            return;
+        }
+        if immediate {
+            trigger_sync_now(&self.cfg, "origin");
+        } else {
+            schedule_debounced_sync(&self.cfg, "origin");
+        }
+    }
 }
 
 /// Runs the local Tessera daemon on `socket_path` until stopped via `Shutdown` or SIGINT/SIGTERM.
@@ -292,7 +332,25 @@ pub async fn run_daemon(
                             db.rebuild_from_disk(&st_clone.cfg, &st_clone.area, now)
                         }).await;
                         match res {
-                            Ok(Ok(_)) => st.broadcast_change("fs_change"),
+                            Ok(Ok(_)) => {
+                                st.broadcast_change("fs_change");
+                                if st.commit_git
+                                    && st.area == "default"
+                                    && !st.git_flush_needed.load(Ordering::SeqCst)
+                                {
+                                    let cfg_clone = st.cfg.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        if has_local_changes(
+                                            &cfg_clone.wiki_root,
+                                            "origin",
+                                            cfg_clone.sync.autocommit,
+                                        ) {
+                                            schedule_debounced_sync(&cfg_clone, "origin");
+                                        }
+                                    })
+                                    .await;
+                                }
+                            }
                             Ok(Err(err)) => {
                                 let _ = st.events_tx.send(DaemonEvent::Error {
                                     message: err.to_string(),
@@ -314,10 +372,13 @@ pub async fn run_daemon(
                 tokio::select! {
                     _ = st.shutdown.notified() => break,
                     _ = st.git_flush_notify.notified() => {
-                        tokio::time::sleep(GIT_FLUSH_DEBOUNCE).await;
+                        tokio::time::sleep(st.event_flush_delay()).await;
                         if st.git_flush_needed.load(Ordering::SeqCst) {
                             let st_clone = Arc::clone(&st);
-                            let _ = tokio::task::spawn_blocking(move || st_clone.flush_git_now()).await;
+                            let flushed = tokio::task::spawn_blocking(move || st_clone.flush_git_now()).await;
+                            if matches!(flushed, Ok(Ok(true))) {
+                                st.maybe_schedule_sync(false);
+                            }
                         }
                     }
                 }
@@ -369,8 +430,15 @@ pub async fn run_daemon(
         }
     }
 
-    // Flush pending event-log commits cleanly on exit.
-    let _ = state.flush_git_now();
+    // Flush pending event-log commits cleanly on exit and nudge sync if anything landed.
+    let flushed = matches!(state.flush_git_now(), Ok(true));
+    if flushed
+        || (state.commit_git
+            && state.area == "default"
+            && has_local_changes(&state.cfg.wiki_root, "origin", state.cfg.sync.autocommit))
+    {
+        state.maybe_schedule_sync(true);
+    }
     let _ = fs::remove_file(&socket_path);
     Ok(())
 }
@@ -396,7 +464,7 @@ fn start_fs_watcher(state: Arc<DaemonState>) -> Option<RecommendedWatcher> {
                 let Some(first) = comps.next().and_then(|c| c.as_os_str().to_str()) else {
                     return false;
                 };
-                if first == ".git" || first == ".wiki-write.lock" {
+                if first == ".git" || first == ".wiki-write.lock" || first == ".obsidian" {
                     return false;
                 }
                 if is_default && private_areas.contains(first) {
@@ -538,8 +606,11 @@ fn dispatch_inner(state: &DaemonState, req: DaemonRequest) -> Result<serde_json:
     };
     if outcome.clear_git_flush {
         state.git_flush_needed.store(false, Ordering::SeqCst);
+        state.maybe_schedule_sync(true);
     } else if outcome.schedule_git_flush {
         state.schedule_git_flush();
+    } else if matches!(outcome.change_reason, Some(r) if r != "reindex" && r != "fs_change") {
+        state.maybe_schedule_sync(false);
     }
     if let Some(reason) = outcome.change_reason {
         state.broadcast_change(reason);

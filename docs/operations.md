@@ -75,10 +75,16 @@ Tern UI contract, see [design.md](design.md).
 
 - `modules/apps/tessera/mise.agents.toml` — installs `tessera` (pinned
   to major `4`), clones `solforged/tessera` to
-  `~/.local/share/nomos/tessera`, installs the `nomos-tessera-job` /
-  `nomos-tessera-link` scripts, merges `agy`/`claude` hooks, and registers the 10-minute sync schedule
-  (`dev.mise.tessera-sync-timer.timer` on Linux, `dev.mise.tessera-sync`
-  LaunchAgent on macOS).
+  `~/.local/share/nomos/tessera`, installs the `nomos-tessera-job`,
+  `nomos-tessera-daemon`, and `nomos-tessera-link` scripts, merges
+  `agy`/`claude` hooks, keeps `tessera daemon` running for filesystem
+  watching and debounced push-on-write, and registers the 2-minute sync
+  schedule (`dev.mise.tessera-sync-timer.timer` on Linux,
+  `dev.mise.tessera-sync` LaunchAgent on macOS).
+- `hosts/sigil/mise.sigil.toml` and `bin/nomos-tessera-obsidian-bridge`
+  — installs `npm:obsidian-headless` on `sigil` and runs a serialized
+  60-second bridge loop between a dedicated default-space clone of
+  `sol/wiki` and Obsidian Sync (for native Android/mobile access).
 - `bin/nomos-tessera-link` — links `skills/*`, `omp/extension.ts`,
   `tern/`, and `hermes/` from `~/.local/share/nomos/tessera` (falling
   back to `~/src/tessera` without `--check` if the bootstrap clone lacks
@@ -150,21 +156,74 @@ tessera sync run           # force fetch + merge + push now
 `tessera sync schedule install|uninstall` only touches Tessera's own
 unit names so it will not clobber a `nomos`-managed timer.
 
-### How sync handles races and conflicts
+### How sync handles writes, coalescing, and conflicts
 
-- **Dirty working tree:** if tracked/untracked files (other than
-  `.wiki-write.lock`) are uncommitted — including during the daemon's 5 s
-  event-log flush window — sync skips cleanly and tries again next tick.
+Default-space writes from the CLI, daemon, and watched filesystem edits
+schedule a detached debounced sync (`sync.debounce_secs`, default `30`,
+capped by `sync.max_wait_secs`, default `180`; disable with
+`TESSERA_NO_AUTO_SYNC=1` or `sync.auto_push: false`). `SessionStart` /
+`system_prompt` hooks also trigger a non-blocking detached
+`tessera sync run --pull` when the last sync is older than
+`sync.stale_pull_secs` (default `60`).
+
+- **Dirty working tree:** with `sync.autocommit: true` (or
+  `--autocommit [--source <label>]` on non-`--pull` runs), sync checks
+  changed default-space files against `policy.rs` secret patterns and
+  protected path guards, regenerates `index.md`, and commits them with a
+  `Tessera-Auto: true` trailer. Without `--autocommit`, sync skips
+  cleanly and retries on the next tick.
+- **Pre-push coalescing & linear rebase:** automated Tessera commits
+  carry a `Tessera-Auto: true` trailer. Before pushing, `sync` squashes
+  contiguous unpushed automated commits into one grouped commit (leaving
+  manual commits, merge commits, and un-reverted `dream` commit SHAs
+  intact). When diverged, eligible unpushed automated commits rebase
+  onto `origin` with automatic resolution for `log.md`, `index.md`, and
+  `*/index.md` (`rebase-auto`), folding any trailing index update into
+  the rebased/merged commit instead of adding `"Rebuild the index"`.
 - **Concurrent push race:** if another host pushes between fetch and
-  push, `sync_default` retries up to 3 times on `non-fast-forward`,
+  push, `sync` retries up to 3 times on `non-fast-forward`,
   `fetch first`, `cannot lock ref`, or `stale info`.
 - **Generated file conflicts:** divergent edits to `index.md`,
-  `*/index.md`, and `log.md` resolve automatically (`merge-auto`).
+  `*/index.md`, and `log.md` resolve automatically (`rebase-auto` or
+  `merge-auto` when manual/dream commits are present).
 - **Content conflicts:** concurrent edits to the same `.md` file,
-  `now.md`, `tasks/*.yaml`, or `cards/*.yaml` abort the merge to keep the
-  tree clean, record `lastStatus: "conflict"` plus the conflicting paths
-  in `~/.cache/tessera/sync/state.json`, print them in `sync status`,
-  and append a one-line notice in `SessionStart` / `system_prompt` hooks.
+  `now.md`, `tasks/*.yaml`, or `cards/*.yaml` abort the rebase/merge to
+  keep the tree clean, record `lastStatus: "conflict"` plus the
+  conflicting paths in `<cache>/sync/state.json`, print them in
+  `sync status`, and append a one-line notice in `SessionStart` /
+  `system_prompt` hooks.
+
+### Obsidian Sync bridge (`sigil` / Android)
+
+Git (Forgejo `sol/wiki`) remains the single source of truth for
+workstations. Do not enable Obsidian Sync on desktop `~/.local/share/tessera`
+checkouts; desktop Obsidian reads the Git checkout directly. Instead,
+`sigil` runs `nomos-tessera-obsidian-bridge` every 60 seconds against a
+dedicated default-space-only clone (`~/.local/share/tessera-obsidian-bridge`,
+with `TESSERA_DEFAULT_ONLY=1` and `TESSERA_NO_AUTO_SYNC=1`) using
+serialized one-shot steps:
+
+1. `tessera --direct ... sync run --pull`
+2. `ob sync --path "$bridge_dir"`
+3. If dirty, `tessera --direct ... sync run --autocommit --source mobile`
+   (plus one follow-up `ob sync` when indexes were regenerated or a
+   concurrent remote commit was pulled).
+
+One-time setup on `sigil` (after creating an Obsidian Sync vault and
+ensuring `sigil` can SSH to `forgejo.ostrich-rigel.ts.net`):
+
+```sh
+git clone git@forgejo.ostrich-rigel.ts.net:sol/wiki.git ~/.local/share/tessera-obsidian-bridge
+ob login
+ob sync-setup --vault "<Vault Name>" --path ~/.local/share/tessera-obsidian-bridge
+ob sync-config --path ~/.local/share/tessera-obsidian-bridge \
+  --mode bidirectional \
+  --conflict-strategy conflict \
+  --excluded-folders ".tessera,personal,work,.vaults" \
+  --file-types "image,pdf" \
+  --configs ""
+nomos-tessera-obsidian-bridge
+```
 
 To resolve a stalled conflict:
 

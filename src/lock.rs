@@ -12,6 +12,10 @@ use crate::error::{Result, TesseraError};
 const LOCK_DIR_NAME: &str = ".wiki-write.lock";
 const STALE_FALLBACK_SECS: u64 = 15;
 
+/// Trailer marking commits generated automatically by Tessera so unpushed bursts
+/// can be safely coalesced without touching intentional manual commits.
+pub const AUTO_COMMIT_TRAILER: &str = "Tessera-Auto: true";
+
 pub struct WriteLockGuard {
     lock_dir: PathBuf,
 }
@@ -89,7 +93,23 @@ fn is_pid_alive(pid: u32) -> bool {
         .unwrap_or(true)
 }
 
-/// Commits the given area-relative paths as an unsigned local commit inside `repo_dir`.
+/// Appends [`AUTO_COMMIT_TRAILER`] unless `message` already carries a `Tessera-Auto:` line.
+pub fn with_auto_trailer(message: &str) -> String {
+    let trimmed = message.trim_end();
+    if is_auto_commit_message(trimmed) {
+        return trimmed.to_owned();
+    }
+    format!("{trimmed}\n\n{AUTO_COMMIT_TRAILER}")
+}
+
+/// True if a commit message contains the automated-commit trailer.
+pub fn is_auto_commit_message(message: &str) -> bool {
+    message
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(AUTO_COMMIT_TRAILER))
+}
+
+/// Commits the given area-relative paths as an unsigned automated local commit inside `repo_dir`.
 /// No-op if `repo_dir` is not a Git repository or none of `rel_paths` changed.
 pub fn git_commit_paths(repo_dir: &Path, rel_paths: &[&Path], message: &str) -> Result<bool> {
     if rel_paths.is_empty() || !repo_dir.join(".git").exists() {
@@ -97,7 +117,7 @@ pub fn git_commit_paths(repo_dir: &Path, rel_paths: &[&Path], message: &str) -> 
     }
 
     let mut add = git_base(repo_dir);
-    add.arg("add").arg("--");
+    add.args(["add", "-A", "--"]);
     for p in rel_paths {
         add.arg(p);
     }
@@ -116,8 +136,9 @@ pub fn git_commit_paths(repo_dir: &Path, rel_paths: &[&Path], message: &str) -> 
         return Ok(false);
     }
 
+    let full_message = with_auto_trailer(message);
     let mut commit = git_base(repo_dir);
-    commit.args(["commit", "-m", message, "--"]);
+    commit.args(["commit", "-m", &full_message, "--"]);
     for p in rel_paths {
         commit.arg(p);
     }

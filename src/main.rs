@@ -21,8 +21,9 @@ use tessera::dream::{
 use tessera::error::{Result, TesseraError, validation};
 use tessera::fsrs::{self, Grade};
 use tessera::git_sync::{
-    DEFAULT_SYNC_INTERVAL, format_sync_state_lines, git_sync_status, install_sync_schedule,
-    sync_default, sync_schedule_status, uninstall_sync_schedule,
+    DEFAULT_SYNC_INTERVAL, SyncOptions, format_sync_state_lines, git_sync_status,
+    has_local_changes, install_sync_schedule, schedule_debounced_sync, sync_schedule_status,
+    sync_with_options, uninstall_sync_schedule, wait_for_debounce,
 };
 use tessera::hooks;
 use tessera::index::{
@@ -656,6 +657,15 @@ enum SyncCmd {
         pull: bool,
         #[arg(long)]
         push: bool,
+        /// Commit uncommitted default-space edits (after secret checks) before syncing
+        #[arg(long)]
+        autocommit: bool,
+        /// Optional origin label appended to autocommit subjects (e.g. `mobile`)
+        #[arg(long)]
+        source: Option<String>,
+        /// Wait for the configured quiet window and skip if nothing local needs pushing
+        #[arg(long)]
+        debounced: bool,
         #[arg(long)]
         json: bool,
     },
@@ -845,6 +855,7 @@ struct ExecCtx {
 
 impl ExecCtx {
     async fn call(&self, req: DaemonRequest) -> Result<serde_json::Value> {
+        let is_mutation = req.is_mutation();
         if !self.direct && self.area == "default" {
             let client = DaemonClient::new(self.socket_path.clone());
             return client
@@ -856,7 +867,24 @@ impl ExecCtx {
                 )
                 .await;
         }
-        daemon::execute_direct(&self.cfg, &self.area, req, self.commit_git)
+        let val = daemon::execute_direct(&self.cfg, &self.area, req, self.commit_git)?;
+        if is_mutation {
+            self.nudge_sync();
+        }
+        Ok(val)
+    }
+
+    fn nudge_sync(&self) {
+        if self.commit_git && self.area == "default" {
+            schedule_debounced_sync(&self.cfg, "origin");
+        }
+    }
+
+    async fn reindex_if_running(&self) {
+        if !self.direct && self.area == "default" && self.socket_path.exists() {
+            let client = DaemonClient::new(self.socket_path.clone());
+            let _ = client.send_once(&DaemonRequest::Reindex).await;
+        }
     }
 }
 
@@ -1886,7 +1914,8 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
                 ctx.commit_git,
             )?;
             if !args.preview && ctx.area == "default" {
-                let _ = ctx.call(DaemonRequest::Reindex).await;
+                ctx.reindex_if_running().await;
+                ctx.nudge_sync();
             }
             if args.json || args.preview {
                 println!("{}", serde_json::to_string_pretty(&rec)?);
@@ -1920,7 +1949,8 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
                 ctx.commit_git,
             )?;
             if !preview && ctx.area == "default" {
-                let _ = ctx.call(DaemonRequest::Reindex).await;
+                ctx.reindex_if_running().await;
+                ctx.nudge_sync();
             }
             if json || preview {
                 println!("{}", serde_json::to_string_pretty(&rec)?);
@@ -1954,7 +1984,8 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
             }
             let rec = verify(&ctx.cfg, &ctx.area, &id, &ctx.cfg.human, ctx.commit_git)?;
             if ctx.area == "default" {
-                let _ = ctx.call(DaemonRequest::Reindex).await;
+                ctx.reindex_if_running().await;
+                ctx.nudge_sync();
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&rec)?);
@@ -1983,6 +2014,10 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
                     if_match.as_deref(),
                     ctx.commit_git,
                 )?;
+                if !preview {
+                    ctx.reindex_if_running().await;
+                    ctx.nudge_sync();
+                }
                 if json || preview {
                     println!("{}", serde_json::to_string_pretty(&page)?);
                 } else {
@@ -2080,6 +2115,8 @@ async fn handle_wiki(ctx: &ExecCtx, cmd: WikiCmd) -> Result<()> {
             if written.is_empty() {
                 println!("Every index.md is current.");
             } else {
+                ctx.reindex_if_running().await;
+                ctx.nudge_sync();
                 for p in written {
                     println!("{}", p.display());
                 }
@@ -2099,17 +2136,41 @@ async fn handle_sync(ctx: &ExecCtx, cmd: Option<SyncCmd>) -> Result<()> {
         remote: "origin".into(),
         pull: false,
         push: false,
+        autocommit: false,
+        source: None,
+        debounced: false,
         json: false,
     }) {
         SyncCmd::Run {
             remote,
             pull,
             push,
+            autocommit,
+            source,
+            debounced,
             json,
         } => {
-            let outcome = sync_default(&ctx.cfg, &remote, pull, push, None)?;
+            let autocommit = !pull && (autocommit || ctx.cfg.sync.autocommit);
+            if debounced {
+                if !wait_for_debounce(&ctx.cfg, None)? {
+                    return Ok(());
+                }
+                if !has_local_changes(&ctx.cfg.wiki_root, &remote, autocommit) {
+                    return Ok(());
+                }
+            }
+            let opts = SyncOptions {
+                remote,
+                pull_only: pull,
+                push_only: push,
+                autocommit,
+                autocommit_source: source.or_else(|| ctx.cfg.sync.autocommit_source.clone()),
+                coalesce: true,
+                cache_dir_override: None,
+            };
+            let outcome = sync_with_options(&ctx.cfg, &opts)?;
             if outcome.pulled {
-                let _ = ctx.call(DaemonRequest::Reindex).await;
+                ctx.reindex_if_running().await;
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
@@ -2119,8 +2180,20 @@ async fn handle_sync(ctx: &ExecCtx, cmd: Option<SyncCmd>) -> Result<()> {
                     outcome.reason.as_deref().unwrap_or("unknown")
                 );
             } else {
+                let mut extras = Vec::new();
+                if outcome.autocommitted {
+                    extras.push("autocommitted".to_owned());
+                }
+                if outcome.coalesced > 0 {
+                    extras.push(format!("coalesced={}", outcome.coalesced));
+                }
+                let suffix = if extras.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {}", extras.join(", "))
+                };
                 println!(
-                    "Synced {} ({}, pulled={}, pushed={})",
+                    "Synced {} ({}, pulled={}, pushed={}{suffix})",
                     outcome.branch,
                     outcome.merge_mode.as_deref().unwrap_or("up-to-date"),
                     outcome.pulled,

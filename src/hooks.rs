@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::areas::is_mounted;
 use crate::config::{AppConfig, home_dir, shared_cache_dir};
-use crate::git_sync::load_sync_state;
+use crate::git_sync::{load_sync_state, sync_cache_dir_for, trigger_stale_pull};
 use crate::okf::{find_profile_id, scan_okf_area};
 use crate::policy::{
     PrivateGuardCtx, is_safe_read_only_command, private_reference, runs_verify, tool_guard_text,
@@ -513,9 +513,24 @@ pub fn run_hook_stdio(target: &str, root_override: Option<&Path>) -> crate::erro
     let home = home_dir();
     let now_ms = Timestamp::now().as_millisecond();
     let out = match target {
-        "agy" => handle_agy_hook(&payload, &cfg, &cache_dir, &home, now_ms),
-        "claude" => handle_claude_hook(&payload, &cfg, &cache_dir, &home, now_ms),
-        _ => handle_hermes_hook(&payload, &cfg, &cache_dir, &home, now_ms),
+        "agy" => {
+            if payload.get("hookEventName").and_then(Value::as_str) == Some("SessionStart") {
+                trigger_stale_pull(&cfg, &sync_cache_dir_for(&cfg, None), now_ms);
+            }
+            handle_agy_hook(&payload, &cfg, &cache_dir, &home, now_ms)
+        }
+        "claude" => {
+            if payload.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart") {
+                trigger_stale_pull(&cfg, &sync_cache_dir_for(&cfg, None), now_ms);
+            }
+            handle_claude_hook(&payload, &cfg, &cache_dir, &home, now_ms)
+        }
+        _ => {
+            if payload.get("event").and_then(Value::as_str) == Some("system_prompt") {
+                trigger_stale_pull(&cfg, &sync_cache_dir_for(&cfg, None), now_ms);
+            }
+            handle_hermes_hook(&payload, &cfg, &cache_dir, &home, now_ms)
+        }
     };
     Ok(serde_json::to_string(&out)?)
 }

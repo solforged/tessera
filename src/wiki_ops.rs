@@ -453,7 +453,20 @@ pub fn update_log_text(existing: Option<&str>, date: &str, entry: &str) -> Strin
             while at < lines.len() && lines[at].trim().is_empty() {
                 at += 1;
             }
-            lines.insert(at, format!("* {entry}"));
+            let section_end = lines[at..]
+                .iter()
+                .position(|l| l.starts_with("## "))
+                .map_or(lines.len(), |offset| at + offset);
+            let want = entry.trim();
+            let already_logged = lines[at..section_end].iter().any(|l| {
+                l.trim()
+                    .strip_prefix("* ")
+                    .or_else(|| l.trim().strip_prefix("- "))
+                    .is_some_and(|item| item.trim() == want)
+            });
+            if !already_logged {
+                lines.insert(at, format!("* {entry}"));
+            }
         } else {
             lines.splice(
                 first..first,
@@ -2887,5 +2900,19 @@ mod tests {
         assert_eq!(dep.id, "concepts/sparse-bundle");
         let after = fs::read_to_string(root.join("concepts/sparse-bundle.md")).unwrap();
         assert!(after.contains("status: deprecated"));
+    }
+
+    #[test]
+    fn update_log_text_deduplicates_same_day_bullets_only() {
+        let first = update_log_text(None, "2026-12-18", "**Update**: Revised A.");
+        let dup = update_log_text(Some(&first), "2026-12-18", "**Update**: Revised A.");
+        assert_eq!(first, dup);
+
+        let other = update_log_text(Some(&dup), "2026-12-18", "**Update**: Revised B.");
+        assert_eq!(other.matches("Revised A.").count(), 1);
+        assert_eq!(other.matches("Revised B.").count(), 1);
+
+        let next_day = update_log_text(Some(&other), "2026-12-19", "**Update**: Revised A.");
+        assert_eq!(next_day.matches("Revised A.").count(), 2);
     }
 }
